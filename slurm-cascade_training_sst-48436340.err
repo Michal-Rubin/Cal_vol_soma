@@ -1,0 +1,2 @@
+Error while loading conda entry point: conda-libmamba-solver (module 'libmambapy' has no attribute 'QueryFormat')
+slurmstepd: error: *** JOB 48436340 ON elscn-108 CANCELLED AT 2026-06-30T13:48:43 DUE TO TIME LIMIT ***

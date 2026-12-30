@@ -1,0 +1,1 @@
+scripts/run_cascade_training_cluster.sh: line 2: set: pipefail: invalid option name

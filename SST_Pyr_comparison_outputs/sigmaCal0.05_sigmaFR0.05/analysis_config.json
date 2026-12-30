@@ -1,0 +1,15 @@
+{
+  "sigma_cal": 0.05,
+  "sigma_fr": 0.05,
+  "max_lag_s": 0.5,
+  "n_pyr_requested": 20,
+  "n_pyr_selected": 20,
+  "pyr_spike_source": "v9",
+  "sst_voltage_sr_hz": 500.0,
+  "analysis_unit": "recording_folder_including_date",
+  "repeated_recordings_averaged": false,
+  "pyr_db": "Z:\\Adam-Lab-Shared\\Data\\Michal_Rubin\\Dendrites\\PyrAll.csv",
+  "sst_db": "Z:\\Adam-Lab-Shared\\Data\\Michal_Rubin\\Dendrites\\SST_Final.csv",
+  "inference": "Gaussian GLM on Fisher z, mouse-clustered SE",
+  "matching": "exact mean-FR Wasserstein-1 subset"
+}

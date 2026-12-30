@@ -1,0 +1,20 @@
+                 Generalized Linear Model Regression Results                  
+==============================================================================
+Dep. Variable:               fisher_z   No. Observations:                  133
+Model:                            GLM   Df Residuals:                      129
+Model Family:                Gaussian   Df Model:                            3
+Link Function:               Identity   Scale:                        0.058887
+Method:                          IRLS   Log-Likelihood:                 1.6486
+Date:                Wed, 09 Sep 2026   Deviance:                       7.5964
+Time:                        10:59:58   Pearson chi2:                     7.60
+No. Iterations:                     3   Pseudo R-squ. (CS):             0.4455
+Covariance Type:              cluster                                         
+===================================================================================
+                      coef    std err          z      P>|z|      [0.025      0.975]
+-----------------------------------------------------------------------------------
+Intercept           0.6228      0.023     27.037      0.000       0.578       0.668
+is_sst             -0.1978      0.028     -7.154      0.000      -0.252      -0.144
+std_fr_z           -0.0982      0.065     -1.515      0.130      -0.225       0.029
+is_sst:std_fr_z     0.2723      0.067      4.037      0.000       0.140       0.405
+===================================================================================
+FR STD center=10.2523689 Hz; scale=3.83700029 Hz; mice=13

@@ -30,6 +30,8 @@ from scipy.sparse.linalg import svds
 from sklearn.linear_model import Ridge
 from scipy import stats
 import concurrent.futures
+import subprocess
+import json
 from caiman.base.movies import movie
 from skimage.draw import polygon
 
@@ -737,6 +739,8 @@ def get_rois_mask(raw_video_path):
     xml_data = open(xml_path, "r").read()
     xml_dict = xmltodict.parse(xml_data)
     polygons_struct = xml_dict["ROICapsule"]["ROICapsule.ROIs"]["x:Array"]["ROIPoly"]
+    if isinstance(polygons_struct, dict):
+        polygons_struct = [polygons_struct]
     # extract polygons of ROIS.
     poly_lst = []
     for i in range(len(polygons_struct)):
@@ -746,12 +750,31 @@ def get_rois_mask(raw_video_path):
     print("Number of ROIs found:", len( poly_lst))
    # if not  poly_lst:
      #   raise RuntimeError(f"No ROIs found for path: {raw_video_path}")
-    # extract the coordinates of the rectangle ROI
-    rect_data = xml_dict["ROICapsule"]["ROICapsule.ROIs"]["x:Array"]["ROIRect"]
-    bottom_left_x, bottom_left_y = [float(i) for i in rect_data["@BottomLeft"].split(',')]
-    top_left_x, top_left_y = [float(i) for i in rect_data["@TopLeft"].split(',')]
-    height = float(rect_data["@ROIHeight"])
-    width = float(rect_data["@ROIWidth"])
+    width, height = get_raw_video_dimensions(raw_video_path)
+    roi_array = xml_dict["ROICapsule"]["ROICapsule.ROIs"]["x:Array"]
+    rect_data = roi_array.get("ROIRect")
+    flip_vertical = False
+    flip_horizontal = False
+    if rect_data is not None:
+        if isinstance(rect_data, list):
+            rect_data = rect_data[0]
+        bottom_left_x, _ = [float(i) for i in rect_data["@BottomLeft"].split(',')]
+        _, top_left_y = [float(i) for i in rect_data["@TopLeft"].split(',')]
+        height = float(rect_data["@ROIHeight"])
+        width = float(rect_data["@ROIWidth"])
+    else:
+        all_points = [
+            tuple(float(value) for value in point.split(','))
+            for polygon_points in poly_lst
+            for point in polygon_points.strip().split()
+        ]
+        all_x, all_y = zip(*all_points)
+        bottom_left_x = (min(all_x) + max(all_x) - width) / 2
+        top_left_y = (min(all_y) + max(all_y) - height) / 2
+        camera = ET.parse(get_experiment_xml_path(raw_video_path)).getroot().find("Camera")
+        if camera is not None:
+            flip_vertical = camera.attrib.get("verticalFlip", "0") == "1"
+            flip_horizontal = camera.attrib.get("horizontalFlip", "0") == "1"
     # generate list of polygons w.r.t the rectangle ROI
     corrected_polygons = []
     for polygon in poly_lst: # for each polygon
@@ -762,11 +785,14 @@ def get_rois_mask(raw_video_path):
             # if the point exceeds the rectangle from above, left or right - trunc it
             x = min(max(x - bottom_left_x, 1),width) 
             y = max(1,min(y - top_left_y, height))
+            if flip_horizontal:
+                x = width + 1 - x
+            if flip_vertical:
+                y = height + 1 - y
             corrected_points.append((x, y))
         corrected_points.append(corrected_points[0])
         corrected_polygons.append(corrected_points)
     # generate masks
-    width, height = get_raw_video_dimensions(raw_video_path)
     ROIs = []
     for poly in corrected_polygons:
         flipped_poly = [(j,i) for i,j in poly]
@@ -800,8 +826,11 @@ def trace_extraction(video, rois_mask, weights=None):
         
         cell_mask = weights[roi_num]
         croped_mask = cell_mask[Xinds[0]:Xinds[-1] + 1, Yinds[0]:Yinds[-1] + 1]
-        masked_video = croped_video * croped_mask[np.newaxis,:,:]
-        trace = masked_video.mean(axis=(1, 2))
+        roi_pixels = croped_mask > 0
+        if np.any(roi_pixels):
+            trace = croped_video[:, roi_pixels].mean(axis=1)
+        else:
+            trace = np.full(croped_video.shape[0], np.nan, dtype=float)
         fig.add_trace(go.Scatter(y=trace,  mode='lines'))
         df[df.columns[roi_num]] = trace
     #fig.show()
@@ -832,101 +861,167 @@ def signal_filter(sg, freq, fr, order=3, mode='high'):
     sg = np.single(signal.filtfilt(b, a, sg.astype(np.float32), padtype='odd', padlen=3 * (max(len(b), len(a)) - 1)))
     return sg
 
-# if __name__  == "__main__":
-#     Homepath =[
-#          #r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\17-06-2025\fov1',
-               
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov7',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov9',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov1',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov7',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov9\2',
-               
-               
-               
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov10',
-#     #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\16-06-2025\fov5',
-#     #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov7',
-#     #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov7\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov9',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov3',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov8',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov1',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov1\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov7',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov8',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov5',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov9',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov10',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov5',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov5\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov7\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov10\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov11',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov10',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov1\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov10',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov11\2',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov1'
 
-#     #           #r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\RUGC40\R\18-08-2025-ans\fov5',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov8',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov9',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov10',
-#     #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\17-09-2025-rugc42-wh-s1-ans\fov5',
-#        r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov6',
-#         r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov8'
-#     ]
+PIPELINE_ROOT = r'Z:\Adam-Lab-Shared\FromExperimentToAnalysis\Michal\PIPELINE'
+PIPELINE_PYTHON = r'C:\Users\owner\anaconda3\envs\pipeline\python.exe'
+CLUSTER_SPATIAL_RUNNER = '/ems/elsc-labs/adam-y/Adam-Lab-Shared/FromExperimentToAnalysis/Michal/PIPELINE/source/pipeline_steps/cluster_runners_scripts/run_spatial_footprint.sh'
 
-#     for l in range(len(Homepath)):
+# True for negative-going ACE recordings; False for positive-going recordings.
+VOLPY_FLIP_SIGNAL = True
+
+
+def submit_spatial_footprint_to_cluster(home_path, flip_signal):
+    """Submit the latest saved pipeline parameters for one recording to Slurm."""
+    params_dir = os.path.join(home_path, 'pipeline_params')
+    params_files = [
+        os.path.join(params_dir, name)
+        for name in os.listdir(params_dir)
+        if name.endswith('_params.json')
+    ]
+    if not params_files:
+        raise FileNotFoundError(f'No *_params.json files found in {params_dir}')
+    params_path = max(params_files, key=os.path.getmtime)
+
+    with open(params_path, 'r', encoding='utf-8') as params_file:
+        params = json.load(params_file)
+    params['flip_signal'] = bool(flip_signal)
+    with open(params_path, 'w', encoding='utf-8') as params_file:
+        json.dump(params, params_file, indent=2)
+
+    shared_marker = 'Adam-Lab-Shared'
+    marker_index = params_path.lower().find(shared_marker.lower())
+    if marker_index < 0:
+        raise ValueError(f'Cannot convert parameter path to cluster path: {params_path}')
+    relative_path = params_path[marker_index + len(shared_marker):].replace('\\', '/').lstrip('/')
+    params_path_cluster = f'/ems/elsc-labs/adam-y/Adam-Lab-Shared/{relative_path}'
+    cluster_command = f'/usr/bin/sbatch {CLUSTER_SPATIAL_RUNNER} {params_path_cluster}'
+
+    helper_code = (
+        "import sys; "
+        "sys.path.insert(0, sys.argv[1]); "
+        "from source.step_manager import SSH_connection; "
+        "ssh=SSH_connection(); "
+        "output=ssh.run_command(sys.argv[2]); "
+        "ssh.close(); "
+        "print(''.join(output).strip())"
+    )
+    result = subprocess.run(
+        [PIPELINE_PYTHON, '-W', 'ignore', '-c', helper_code, PIPELINE_ROOT, cluster_command],
+        cwd=PIPELINE_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f'Cluster submission failed for {home_path}: {result.stderr.strip()}')
+    submission = result.stdout.strip()
+    print(
+        f'{home_path}\n'
+        f'  flip_signal: {bool(flip_signal)}\n'
+        f'  params: {params_path}\n'
+        f'  {submission}'
+    )
+    return submission
+
+
+if __name__  == "__main__":
+    Homepath =[
+         #r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\17-06-2025\fov1',
+               
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov7',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov9',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov1',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov7',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov9\2',
+               
+               
+               
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\28-07-2025-motor\fov10',
+    #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\16-06-2025\fov5',
+    #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov7',
+    #           r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov7\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov9',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov3',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov8',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov1',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\01-07-2025\fov1\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov7',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-07-2025\fov8',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov5',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov9',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\15-07-2025\fov10',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov5',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov5\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov7\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov10\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\30-07-2025-motor\fov11',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov10',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-08-2025-anst\fov1\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov10',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Rb\14-08-2025-anst\fov11\2',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\srugc17\Xb\14-07-2025\fov1'
+
+    #           #r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\RUGC40\R\18-08-2025-ans\fov5',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov8',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov9',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov10',
+    #            r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\17-09-2025-rugc42-wh-s1-ans\fov5',
+       r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\ace-xcamp\acxp1\L\18-08-2026-ans\fov2\ace',
+       r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\ace-xcamp\acxp1\L\18-08-2026-ans\fov2\ace_001'
+       # r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\22-10-2025-motor\fov8'
+    ]
+
+    for l in range(len(Homepath)):
         
-#         cP =  Homepath[l]
-#         rr = get_rois_mask(cP)
-#         pathMC = os.path.join(cP,r'pipeline_results\motion_corrected\motion_corrected.tiff')
-#         images = tiff.imread(pathMC)
-#         imagesOg = tiff.imread(pathMC)
-#         T = images.shape[0]
-#         dims = images.shape[1:]
-#         TOg = imagesOg.shape[0]
-#         dimsOg = imagesOg.shape[1:]
-#         movie_obj = images
-#         meanImage = np.mean(images,0)
-#         # load parameters
-#         cellL = range(len(rr))
-#         exT = []
-#         sp = []
-#         # Prepare arguments
-#         #args_list = [(cellL[i], rr[i], images) for i in range(len(cellL))]
+        cP =  Homepath[l]
+        submit_spatial_footprint_to_cluster(cP, VOLPY_FLIP_SIGNAL)
+        continue
+        rr = get_rois_mask(cP)
+        pathMC = os.path.join(cP,r'pipeline_results\motion_corrected\motion_corrected.tiff')
+        images = tiff.imread(pathMC)
+        imagesOg = tiff.imread(pathMC)
+        T = images.shape[0]
+        dims = images.shape[1:]
+        TOg = imagesOg.shape[0]
+        dimsOg = imagesOg.shape[1:]
+        movie_obj = images
+        meanImage = np.mean(images,0)
+        # load parameters
+        cellL = range(len(rr))
+        exT = []
+        sp = []
+        # Prepare arguments
+        #args_list = [(cellL[i], rr[i], images) for i in range(len(cellL))]
 
-#         exT = []
-#         sp = []
-#         VpOutput = {}
-#         for i in range(len(cellL)):
+        exT = []
+        sp = []
+        VpOutput = {}
+        for i in range(len(cellL)):
           
-#             os.makedirs(currP, exist_ok=True)
-#             mask = rr[i].astype(float)
-#             mask[mask == 0] = np.nan
+            os.makedirs(currP, exist_ok=True)
+            mask = rr[i].astype(float)
+            mask[mask == 0] = np.nan
 
-#         # fig, ax = plt.subplots(1, 2, figsize=(10, 5))
-#         # ax[0].imshow(meanImage, cmap='gray')
-#         # ax[0].imshow(mask, cmap='autumn', alpha=0.4)
-#         # ax[0].set_title("Original ROI Overlay")
-#             #img_path = os.path.join(Homepath, f'roi_overlay_{i}.png')
-#             #fig.savefig(img_path)
-#             spPath = os.path.join(currP,'SpikeIdx.csv')
-#             Output,spikeIDX = volS(cellL[i],rr[i],images,cP,lowFr_filt= 0.5, Hp_Filt= 20)
-#             df = pd.DataFrame(spikeIDX)  # create df with column name
-#             df.to_csv(spPath, index=False)
-#             save_volpy_plots(cP,cellL[i],meanImage,Output)
-#             VpOutput[cellL[i]] = Output
-#         #exT.append(tr)
-#         #sp.append(cSp)
-#         #print(cSp.min()) 
-#         #print(cSp.max())
-#         tracesese = trace_extraction(movie_obj,rr)
-#         for i, roi in enumerate(rr):
-#             if np.sum(roi) == 0:
-#                 print(f"ROI {i} is empty!")
+        # fig, ax = plt.subplots(1, 2, figsize=(10, 5))
+        # ax[0].imshow(meanImage, cmap='gray')
+        # ax[0].imshow(mask, cmap='autumn', alpha=0.4)
+        # ax[0].set_title("Original ROI Overlay")
+            #img_path = os.path.join(Homepath, f'roi_overlay_{i}.png')
+            #fig.savefig(img_path)
+            spPath = os.path.join(currP,'SpikeIdx.csv')
+            Output,spikeIDX = volS(cellL[i],rr[i],images,cP,lowFr_filt= 0.5, Hp_Filt= 20)
+            df = pd.DataFrame(spikeIDX)  # create df with column name
+            df.to_csv(spPath, index=False)
+            save_volpy_plots(cP,cellL[i],meanImage,Output)
+            VpOutput[cellL[i]] = Output
+        #exT.append(tr)
+        #sp.append(cSp)
+        #print(cSp.min()) 
+        #print(cSp.max())
+        tracesese = trace_extraction(movie_obj,rr)
+        for i, roi in enumerate(rr):
+            if np.sum(roi) == 0:
+                print(f"ROI {i} is empty!")
 
-#     v = 55
+    v = 55

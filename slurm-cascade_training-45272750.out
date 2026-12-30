@@ -1,0 +1,518 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/PyrLowFR.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell
+  model family:  GC8m_EX_30hz_smothing50ms_CA1
+  variants:      f01_p8
+  noise levels:  2,4,6,8,10,14,19
+  ensemble size: 5
+  kernel:        Cascade38
+  force retrain: 0
+  force reeval:  0
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/notebooks/cascade_training_20260603_170836.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/logs/cascade_training_20260603_170836.log
+[NbConvertApp] Converting notebook /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training.ipynb to notebook
+Traceback (most recent call last):
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/jupyter_core/utils/__init__.py", line 154, in wrapped
+    asyncio.get_running_loop()
+RuntimeError: no running event loop
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/bin/jupyter-nbconvert", line 8, in <module>
+    sys.exit(main())
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/jupyter_core/application.py", line 284, in launch_instance
+    super().launch_instance(argv=argv, **kwargs)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/traitlets/config/application.py", line 1075, in launch_instance
+    app.start()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/nbconvertapp.py", line 420, in start
+    self.convert_notebooks()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/nbconvertapp.py", line 597, in convert_notebooks
+    self.convert_single_notebook(notebook_filename)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/nbconvertapp.py", line 563, in convert_single_notebook
+    output, resources = self.export_single_notebook(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/nbconvertapp.py", line 487, in export_single_notebook
+    output, resources = self.exporter.from_filename(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/exporters/exporter.py", line 201, in from_filename
+    return self.from_file(f, resources=resources, **kw)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/exporters/exporter.py", line 220, in from_file
+    return self.from_notebook_node(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/exporters/notebook.py", line 36, in from_notebook_node
+    nb_copy, resources = super().from_notebook_node(nb, resources, **kw)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/exporters/exporter.py", line 154, in from_notebook_node
+    nb_copy, resources = self._preprocess(nb_copy, resources)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/exporters/exporter.py", line 353, in _preprocess
+    nbc, resc = preprocessor(nbc, resc)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/preprocessors/base.py", line 48, in __call__
+    return self.preprocess(nb, resources)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py", line 103, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py", line 124, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/jupyter_core/utils/__init__.py", line 158, in wrapped
+    return loop.run_until_complete(inner)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/asyncio/base_events.py", line 616, in run_until_complete
+    return future.result()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbclient/client.py", line 1062, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/Cascade38/lib/python3.8/site-packages/nbclient/client.py", line 918, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+# Cell 2: LOCO training + evaluation (resume-aware)
+
+from pathlib import Path
+import os
+import re
+import sys
+import json
+import copy
+import numpy as np
+import pandas as pd
+import scipy.io as sio
+from scipy.ndimage import gaussian_filter1d
+
+BASE_OUT = Path(os.environ.get(
+    "CASCADE_TRAINING_BASE_OUT",
+    r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2026\Pyr\cascade_training",
+))
+CASCADE_REPO = Path(os.environ.get(
+    "CASCADE_REPO",
+    r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\code\cal_vol_soma\_cascade_ref_repo",
+))
+MODEL_OUTPUT_ROOT = Path(os.environ.get("CASCADE_MODEL_OUTPUT_ROOT", str(BASE_OUT / "models_leave_one_cell")))
+REPORT_OUTPUT_ROOT = Path(os.environ.get("CASCADE_REPORT_OUTPUT_ROOT", str(BASE_OUT / "reports_leave_one_cell")))
+
+if str(CASCADE_REPO) not in sys.path:
+    sys.path.insert(0, str(CASCADE_REPO))
+
+from cascade2p import cascade, config
+
+# training/eval config
+VARIANTS_TO_RUN = [v.strip() for v in os.environ.get(
+    "CASCADE_VARIANTS_TO_RUN",
+    "f01_p8,f02_p10,f03_p15,f04_p20,f05_p8_rw6s,f06_p8_rw15s",
+).split(",") if v.strip()]
+FORCE_RETRAIN = os.environ.get("CASCADE_FORCE_RETRAIN", "0").strip().lower() in {"1", "true", "yes"}
+FORCE_REEVAL = os.environ.get("CASCADE_FORCE_REEVAL", "0").strip().lower() in {"1", "true", "yes"}
+
+MODEL_FAMILY = os.environ.get("CASCADE_MODEL_FAMILY", "GC8m_EX_30hz_smothing50ms_CA1")
+SAMPLING_RATE_HZ = float(os.environ.get("CASCADE_SAMPLING_RATE_HZ", "30.0"))
+SMOOTHING_S = float(os.environ.get("CASCADE_SMOOTHING_S", "0.05"))
+NOISE_LEVELS = [int(x.strip()) for x in os.environ.get("CASCADE_NOISE_LEVELS", "2,4,6,8,10,14,19").split(",") if x.strip()]
+ENSEMBLE_SIZE = int(os.environ.get("CASCADE_ENSEMBLE_SIZE", "5"))
+
+
+def _variant_tag(variant_name):
+    m = re.match(r'^(f\d+)', str(variant_name).lower())
+    return m.group(1) if m else str(variant_name)
+
+
+def _is_model_complete(model_dir):
+    if not model_dir.is_dir():
+        return False
+    for nl in NOISE_LEVELS:
+        for e in range(ENSEMBLE_SIZE):
+            p = model_dir / f"Model_NoiseLevel_{nl}_Ensemble_{e}.h5"
+            if not p.is_file():
+                return False
+    return True
+
+
+def _expected_model_files(model_dir, noise_levels=None):
+    if noise_levels is None:
+        noise_levels = NOISE_LEVELS
+    return [
+        model_dir / f"Model_NoiseLevel_{nl}_Ensemble_{e}.h5"
+        for nl in noise_levels
+        for e in range(ENSEMBLE_SIZE)
+    ]
+
+
+def _missing_model_files(model_dir, noise_levels=None):
+    return [p for p in _expected_model_files(model_dir, noise_levels=noise_levels) if not p.is_file()]
+
+
+def _missing_noise_levels(model_dir):
+    missing = []
+    for nl in NOISE_LEVELS:
+        if any(not (model_dir / f"Model_NoiseLevel_{nl}_Ensemble_{e}.h5").is_file() for e in range(ENSEMBLE_SIZE)):
+            missing.append(nl)
+    return missing
+
+
+def _write_model_config(model_dir, cfg):
+    model_dir.mkdir(parents=True, exist_ok=True)
+    config.write_config(cfg, str(model_dir / 'config.yaml'))
+
+
+def _load_cattached_recording(mat_path):
+    data = sio.loadmat(str(mat_path))['CAttached'][0]
+    trial = data[0]
+    keys = trial[0][0].dtype.descr
+    keys_unfolded = list(sum(keys, ()))
+
+    traces_index = int(keys_unfolded.index('fluo_mean') / 2)
+    fluo_time_index = int(keys_unfolded.index('fluo_time') / 2)
+    events_index = int(keys_unfolded.index('events_AP') / 2)
+
+    dff = np.squeeze(trial[0][0][traces_index]).astype(float)
+    t = np.squeeze(trial[0][0][fluo_time_index]).astype(float)
+    ev_ap = np.squeeze(trial[0][0][events_index]).astype(float)
+
+    t = t[np.isfinite(t)]
+    if len(t) < 2:
+        raise RuntimeError(f'invalid fluo_time in {mat_path}')
+
+    dff = dff[:len(t)]
+    dff = dff[np.isfinite(t)]
+    t = t[:len(dff)]
+
+    fr = 1.0 / np.nanmean(np.diff(t))
+    event_s = ev_ap[np.isfinite(ev_ap)] / 1e4
+    return dff, t, event_s, float(fr)
+
+
+def _events_to_fr(event_s, t):
+    t = np.asarray(t, dtype=float).ravel()
+    n = len(t)
+    if n < 2:
+        return np.array([], dtype=float)
+    dt = np.nanmean(np.diff(t))
+    fr = np.zeros(n, dtype=float)
+    if event_s.size == 0:
+        return fr
+
+    edges = np.append(t, t[-1] + dt) - dt / 2.0
+    counts, _ = np.histogram(event_s, bins=edges)
+    fr = counts.astype(float) / dt
+    return fr
+
+
+def _pearson_corr_valid(a, b):
+    a = np.asarray(a, dtype=float).ravel()
+    b = np.asarray(b, dtype=float).ravel()
+    n = min(a.size, b.size)
+    if n <= 2:
+        return np.nan
+    a = a[:n]
+    b = b[:n]
+    ok = np.isfinite(a) & np.isfinite(b)
+    if np.sum(ok) < 3:
+        return np.nan
+    aa = a[ok]
+    bb = b[ok]
+    if np.nanstd(aa) < 1e-12 or np.nanstd(bb) < 1e-12:
+        return np.nan
+    return float(np.corrcoef(aa, bb)[0, 1])
+
+
+def _relative_error_bias_from_rates(true_fr_smooth, pred_fr_smooth, true_fr_raw, cal_sr):
+    true = np.asarray(true_fr_smooth, dtype=float).ravel()
+    pred = np.asarray(pred_fr_smooth, dtype=float).ravel()
+    raw = np.asarray(true_fr_raw, dtype=float).ravel()
+    n = min(true.size, pred.size, raw.size)
+    if n <= 0:
+        return np.nan, np.nan
+
+    true = true[:n]
+    pred = pred[:n]
+    raw = raw[:n]
+
+    ok = np.isfinite(true) & np.isfinite(pred) & np.isfinite(raw)
+    if np.sum(ok) == 0:
+        return np.nan, np.nan
+
+    true_counts = np.clip(true[ok] / float(cal_sr), 0.0, None)
+    pred_counts = np.clip(pred[ok] / float(cal_sr), 0.0, None)
+    raw_true_counts = np.clip(raw[ok] / float(cal_sr), 0.0, None)
+
+    denom = float(np.nansum(raw_true_counts))
+    if (not np.isfinite(denom)) or denom <= 0:
+        return np.nan, np.nan
+
+    fp = float(np.nansum(np.clip(pred_counts - true_counts, 0.0, None)))
+    fn = float(np.nansum(np.clip(true_counts - pred_counts, 0.0, None)))
+    rel_error = (fp + fn) / denom
+    rel_bias = (fp - fn) / denom
+    return float(rel_error), float(rel_bias)
+
+
+all_variant_rows = []
+
+for variant in VARIANTS_TO_RUN:
+    split_root = BASE_OUT / 'splits_leave_one_cell' / variant
+    if not split_root.is_dir():
+        print(f'[skip] missing split root: {split_root}')
+        continue
+
+    model_parent = MODEL_OUTPUT_ROOT / variant
+    model_parent.mkdir(parents=True, exist_ok=True)
+
+    report_dir = REPORT_OUTPUT_ROOT / variant
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    fold_dirs = sorted([p for p in split_root.glob('fold_*') if p.is_dir()])
+    print(f'Variant {variant}: {len(fold_dirs)} folds')
+
+    variant_rows = []
+
+    for fold_dir in fold_dirs:
+        fold_id = fold_dir.name
+        fold_num = int(fold_id.split('_')[-1])
+
+        meta_path = fold_dir / 'fold_meta.json'
+        train_csv = fold_dir / 'train_records.csv'
+        test_csv = fold_dir / 'test_records.csv'
+
+        if not (meta_path.is_file() and train_csv.is_file() and test_csv.is_file()):
+            print(f'  [skip {fold_id}] missing split files')
+            continue
+
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+
+        train_df = pd.read_csv(train_csv)
+        test_df = pd.read_csv(test_csv)
+
+        if len(train_df) == 0 or len(test_df) == 0:
+            print(f'  [skip {fold_id}] empty train/test')
+            continue
+
+        var_tag = _variant_tag(variant)
+        model_name = f"{MODEL_FAMILY}_{var_tag}_cellLOO_fold{fold_num:03d}"
+        model_dir = model_parent / model_name
+
+        # Build/update config
+        cfg = dict(
+            model_name=model_name,
+            sampling_rate=float(SAMPLING_RATE_HZ),
+            training_datasets=[meta['dataset_train_name']],
+            noise_levels=copy.deepcopy(NOISE_LEVELS),
+            smoothing=float(SMOOTHING_S),
+            causal_kernel=0,
+            windowsize=64,
+            before_frac=0.5,
+            filter_sizes=[31, 19, 5],
+            filter_numbers=[30, 40, 50],
+            dense_expansion=10,
+            loss_function='mean_squared_error',
+            optimizer='Adagrad',
+            nr_of_epochs=20,
+            ensemble_size=int(ENSEMBLE_SIZE),
+            batch_size=1024,
+            training_finished='No',
+            verbose=1,
+        )
+
+        gt_root = fold_dir / 'Ground_truth'
+        if not gt_root.is_dir():
+            print(f'  [skip {fold_id}] missing Ground_truth folder')
+            continue
+
+        missing_before = _missing_model_files(model_dir)
+        train_needed = FORCE_RETRAIN or (len(missing_before) > 0)
+        if train_needed:
+            if FORCE_RETRAIN:
+                noise_to_train = copy.deepcopy(NOISE_LEVELS)
+                print(f'  [train full] {model_name}: FORCE_RETRAIN=True')
+            else:
+                noise_to_train = _missing_noise_levels(model_dir)
+                print(
+                    f'  [resume train] {model_name}: '
+                    f'{len(missing_before)}/{len(_expected_model_files(model_dir))} model files missing; '
+                    f'training noise levels {noise_to_train}'
+                )
+
+            cfg_train = copy.deepcopy(cfg)
+            cfg_train['noise_levels'] = copy.deepcopy(noise_to_train)
+            cfg_train['training_finished'] = 'Running'
+            _write_model_config(model_dir, cfg_train)
+
+            cascade.train_model(model_name=model_name, model_folder=str(model_parent), ground_truth_folder=str(gt_root))
+
+            missing_after = _missing_model_files(model_dir)
+            cfg_done = copy.deepcopy(cfg)
+            cfg_done['training_finished'] = 'Yes' if len(missing_after) == 0 else 'Running'
+            _write_model_config(model_dir, cfg_done)
+
+            if len(missing_after) > 0:
+                print(f'  [incomplete after train] {model_name}: {len(missing_after)} files still missing')
+                continue
+            print(f'  [complete] {model_name}')
+        else:
+            cfg_done = copy.deepcopy(cfg)
+            cfg_done['training_finished'] = 'Yes'
+            _write_model_config(model_dir, cfg_done)
+            print(f'  [reuse trained] {model_name}')
+
+        fold_eval_csv = report_dir / f'{model_name}_test_metrics.csv'
+        if fold_eval_csv.is_file() and (not FORCE_REEVAL):
+            fold_rows = pd.read_csv(fold_eval_csv)
+            variant_rows.extend(fold_rows.to_dict('records'))
+            continue
+
+        # Evaluate held-out recordings
+        rec_rows = []
+        true_all = []
+        pred_all = []
+        raw_all = []
+
+        for _, r in test_df.iterrows():
+            mat_path = Path(str(r['mat_path']))
+            if not mat_path.is_file():
+                continue
+
+            try:
+                dff, t, event_s, fr_hz = _load_cattached_recording(mat_path)
+                pred = cascade.predict(
+                    model_name=model_name,
+                    traces=np.asarray(dff, dtype=float).reshape(1, -1),
+                    model_folder=str(model_parent),
+                    threshold=0,
+                    verbosity=0,
+                )
+                pred = np.asarray(pred, dtype=float).reshape(-1)
+                n = min(len(dff), len(pred), len(t))
+                dff = dff[:n]
+                t = t[:n]
+                pred = pred[:n]
+
+                pred_hz = pred * float(fr_hz)
+                true_raw = _events_to_fr(event_s=event_s, t=t)
+
+                sigma_frames = max(0.0, float(SMOOTHING_S) * float(fr_hz))
+                if sigma_frames > 0:
+                    true_s = gaussian_filter1d(true_raw.astype(float), sigma=sigma_frames, mode='nearest')
+                    pred_s = gaussian_filter1d(pred_hz.astype(float), sigma=sigma_frames, mode='nearest')
+                else:
+                    true_s = true_raw.astype(float)
+                    pred_s = pred_hz.astype(float)
+
+                rec_corr = _pearson_corr_valid(true_s, pred_s)
+                rec_re, rec_rb = _relative_error_bias_from_rates(true_s, pred_s, true_raw, fr_hz)
+
+                rec_rows.append({
+                    'variant': variant,
+                    'fold_id': fold_id,
+                    'model_name': model_name,
+                    'heldout_core_cell_id': meta['heldout_core_cell_id'],
+                    'cell_path': str(r.get('cell_path', '')),
+                    'state_id': str(r.get('state_id', '')),
+                    'mat_path': str(mat_path),
+                    'corr_recording': rec_corr,
+                    'relative_error_recording': rec_re,
+                    'relative_bias_recording': rec_rb,
+                })
+
+                true_all.append(true_s)
+                pred_all.append(pred_s)
+                raw_all.append(true_raw)
+
+            except Exception as e:
+                rec_rows.append({
+                    'variant': variant,
+                    'fold_id': fold_id,
+                    'model_name': model_name,
+                    'heldout_core_cell_id': meta['heldout_core_cell_id'],
+                    'cell_path': str(r.get('cell_path', '')),
+                    'state_id': str(r.get('state_id', '')),
+                    'mat_path': str(mat_path),
+                    'corr_recording': np.nan,
+                    'relative_error_recording': np.nan,
+                    'relative_bias_recording': np.nan,
+                    'error': str(e),
+                })
+
+        if len(true_all) > 0:
+            true_cat = np.concatenate(true_all)
+            pred_cat = np.concatenate(pred_all)
+            raw_cat = np.concatenate(raw_all)
+            fold_corr = _pearson_corr_valid(true_cat, pred_cat)
+            fold_re, fold_rb = _relative_error_bias_from_rates(true_cat, pred_cat, raw_cat, SAMPLING_RATE_HZ)
+        else:
+            fold_corr, fold_re, fold_rb = np.nan, np.nan, np.nan
+
+        fold_row = {
+            'variant': variant,
+            'fold_id': fold_id,
+            'fold_index': fold_num,
+            'model_name': model_name,
+            'heldout_core_cell_id': meta['heldout_core_cell_id'],
+            'n_test_records': int(len(test_df)),
+            'corr': fold_corr,
+            'relative_error': fold_re,
+            'relative_bias': fold_rb,
+        }
+        variant_rows.append(fold_row)
+
+        # Save per-recording details for this fold
+        if len(rec_rows) > 0:
+            pd.DataFrame(rec_rows).to_csv(report_dir / f'{model_name}_per_recording.csv', index=False)
+
+        pd.DataFrame([fold_row]).to_csv(fold_eval_csv, index=False)
+
+    if len(variant_rows) == 0:
+        print(f'[warn] no fold rows for {variant}')
+        continue
+
+    vout = pd.DataFrame(variant_rows).sort_values('fold_index')
+    vcsv = report_dir / f'{variant}_loco_metrics.csv'
+    vout.to_csv(vcsv, index=False)
+    print(f'Saved: {vcsv}')
+
+    all_variant_rows.append(vout)
+
+if len(all_variant_rows) == 0:
+    raise RuntimeError('No variant metrics generated.')
+
+all_df = pd.concat(all_variant_rows, ignore_index=True)
+all_csv = REPORT_OUTPUT_ROOT / 'all_variants_loco_metrics.csv'
+all_df.to_csv(all_csv, index=False)
+print(f'All variants summary: {all_csv}')
+
+------------------
+
+----- stdout -----
+Variant f01_p8: 29 folds
+  [resume train] GC8m_EX_30hz_smothing50ms_CA1_f01_cellLOO_fold001: 35/35 model files missing; training noise levels [2, 4, 6, 8, 10, 14, 19]
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+File [0;32m/ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo/cascade2p/config.py:104[0m, in [0;36mwrite_config[0;34m(config_dict, save_file)[0m
+[1;32m    103[0m [38;5;28;01mtry[39;00m:
+[0;32m--> 104[0m     [38;5;28;01mimport[39;00m[38;5;250m [39m[38;5;21;01mruamel[39;00m[38;5;21;01m.[39;00m[38;5;21;01myaml[39;00m[38;5;250m [39m[38;5;28;01mas[39;00m[38;5;250m [39m[38;5;21;01myaml[39;00m   [38;5;66;03m# install the package with: pip install ruamel.yaml[39;00m
+[1;32m    105[0m     yaml [38;5;241m=[39m yaml[38;5;241m.[39mYAML(typ[38;5;241m=[39m[38;5;124m'[39m[38;5;124mrt[39m[38;5;124m'[39m)
+
+[0;31mModuleNotFoundError[0m: No module named 'ruamel'
+
+During handling of the above exception, another exception occurred:
+
+[0;31mAttributeError[0m                            Traceback (most recent call last)
+Cell [0;32mIn[2], line 269[0m
+[1;32m    267[0m cfg_train[[38;5;124m'[39m[38;5;124mnoise_levels[39m[38;5;124m'[39m] [38;5;241m=[39m copy[38;5;241m.[39mdeepcopy(noise_to_train)
+[1;32m    268[0m cfg_train[[38;5;124m'[39m[38;5;124mtraining_finished[39m[38;5;124m'[39m] [38;5;241m=[39m [38;5;124m'[39m[38;5;124mRunning[39m[38;5;124m'[39m
+[0;32m--> 269[0m [43m_write_model_config[49m[43m([49m[43mmodel_dir[49m[43m,[49m[43m [49m[43mcfg_train[49m[43m)[49m
+[1;32m    271[0m cascade[38;5;241m.[39mtrain_model(model_name[38;5;241m=[39mmodel_name, model_folder[38;5;241m=[39m[38;5;28mstr[39m(model_parent), ground_truth_folder[38;5;241m=[39m[38;5;28mstr[39m(gt_root))
+[1;32m    273[0m missing_after [38;5;241m=[39m _missing_model_files(model_dir)
+
+Cell [0;32mIn[2], line 85[0m, in [0;36m_write_model_config[0;34m(model_dir, cfg)[0m
+[1;32m     83[0m [38;5;28;01mdef[39;00m[38;5;250m [39m[38;5;21m_write_model_config[39m(model_dir, cfg):
+[1;32m     84[0m     model_dir[38;5;241m.[39mmkdir(parents[38;5;241m=[39m[38;5;28;01mTrue[39;00m, exist_ok[38;5;241m=[39m[38;5;28;01mTrue[39;00m)
+[0;32m---> 85[0m     [43mconfig[49m[38;5;241;43m.[39;49m[43mwrite_config[49m[43m([49m[43mcfg[49m[43m,[49m[43m [49m[38;5;28;43mstr[39;49m[43m([49m[43mmodel_dir[49m[43m [49m[38;5;241;43m/[39;49m[43m [49m[38;5;124;43m'[39;49m[38;5;124;43mconfig.yaml[39;49m[38;5;124;43m'[39;49m[43m)[49m[43m)[49m
+
+File [0;32m/ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo/cascade2p/config.py:107[0m, in [0;36mwrite_config[0;34m(config_dict, save_file)[0m
+[1;32m    105[0m     yaml [38;5;241m=[39m yaml[38;5;241m.[39mYAML(typ[38;5;241m=[39m[38;5;124m'[39m[38;5;124mrt[39m[38;5;124m'[39m)
+[1;32m    106[0m [38;5;28;01mexcept[39;00m [38;5;167;01mImportError[39;00m:
+[0;32m--> 107[0m     [43mpip[49m[38;5;241;43m.[39;49m[43mmain[49m([[38;5;124m'[39m[38;5;124minstall[39m[38;5;124m'[39m, [38;5;124m'[39m[38;5;124m--user[39m[38;5;124m'[39m, [38;5;124m'[39m[38;5;124mruamel[39m[38;5;124m'[39m])
+[1;32m    108[0m     [38;5;28;01mimport[39;00m[38;5;250m [39m[38;5;21;01mruamel[39;00m[38;5;21;01m.[39;00m[38;5;21;01myaml[39;00m[38;5;250m [39m[38;5;28;01mas[39;00m[38;5;250m [39m[38;5;21;01myaml[39;00m   [38;5;66;03m# install the package with: pip install ruamel.yaml[39;00m
+[1;32m    109[0m     yaml [38;5;241m=[39m yaml[38;5;241m.[39mYAML(typ[38;5;241m=[39m[38;5;124m'[39m[38;5;124mrt[39m[38;5;124m'[39m)
+
+[0;31mAttributeError[0m: 'function' object has no attribute 'main'
+

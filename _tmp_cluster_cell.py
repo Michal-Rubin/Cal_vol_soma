@@ -16,7 +16,7 @@ if 'sst_corr_summary_df' not in globals() or not isinstance(sst_corr_summary_df,
     raise RuntimeError('Run NEW_CELL: SST_CORR_ANLSYS_FIVE_PANEL_SUMMARY first (sst_corr_summary_df is missing).')
 
 # --- cluster mapping from hierarchical-clustering output ---
-CLUSTER_CSV_PATH = r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2026\SST\clustering\final\sst_calcium_trace_clusters_clean.csv"
+CLUSTER_CSV_PATH = r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2026\SST\clustering\final\sst_calcium_trace_clusters_clean.csv"
 CLUSTER_COL = "hier_cluster"  # explicit: use hierarchical clustering labels
 
 if not os.path.isfile(CLUSTER_CSV_PATH):
@@ -312,7 +312,7 @@ fig.update_yaxes(showgrid=True, gridcolor='rgba(0,0,0,0.16)', zeroline=False)
 fig.show()
 
 # Save
-OUT_DIR_CLUSTER = OUT_DIR if ('OUT_DIR' in globals() and OUT_DIR is not None) else r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2026\SST\BasicCorr"
+OUT_DIR_CLUSTER = OUT_DIR if ('OUT_DIR' in globals() and OUT_DIR is not None) else r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2026\SST\BasicCorr"
 os.makedirs(OUT_DIR_CLUSTER, exist_ok=True)
 OUT_STEM_CLUSTER = f'sst_cluster_property_summary_sigma{SIGMA_BASIC_TARGET:.2f}' if 'SIGMA_BASIC_TARGET' in globals() else 'sst_cluster_property_summary'
 

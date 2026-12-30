@@ -1,0 +1,19 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/PyrLowFR.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/reports_leave_one_cell
+  model family:  GC8m_EX_30hz_smothing50ms_CA1
+  variants:      f01_p8,f02_p10,f03_p15,f04_p20,f05_p8_rw6s,f06_p8_rw15s
+  noise levels:  2,6,10,19
+  ensemble size: 5
+  batch size:    256
+  epochs:        20
+  kernel:        CascadeGPU
+  force retrain: 1
+  force reeval:  1
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/notebooks/cascade_training_20260607_115602.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/logs/cascade_training_20260607_115602.log

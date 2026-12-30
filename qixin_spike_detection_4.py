@@ -39,6 +39,20 @@ def _robust_std_mad(x):
     return float(1.4826 * mad)
 
 
+def _interp_nan_for_filter(x, fill_value=0.0):
+    x = np.asarray(x, dtype=float).copy().ravel()
+    if x.size == 0:
+        return x
+    ok = np.isfinite(x)
+    if np.all(ok):
+        return x
+    if not np.any(ok):
+        return np.full_like(x, float(fill_value), dtype=float)
+    idx = np.arange(x.size, dtype=float)
+    x[~ok] = np.interp(idx[~ok], idx[ok], x[ok])
+    return x
+
+
 def sst_detect_spikes_simple(
     trace,
     fs,
@@ -84,7 +98,11 @@ def sst_detect_spikes_simple(
         }
         return np.array([], dtype=np.int64), raw, params
 
-    fraw = highpass_filter(raw, cutoff=float(highpass_hz), fs=float(fs), order=int(highpass_order))
+    valid_mask = np.isfinite(raw)
+    raw_for_filter = _interp_nan_for_filter(raw)
+    fraw = highpass_filter(raw_for_filter, cutoff=float(highpass_hz), fs=float(fs), order=int(highpass_order))
+    fraw = np.asarray(fraw, dtype=float)
+    fraw[~valid_mask] = np.nan
     noise_std = _robust_std_mad(fraw)
     if not np.isfinite(noise_std) or noise_std <= 0:
         noise_std = float(np.nanstd(fraw)) if np.isfinite(np.nanstd(fraw)) else 1.0
@@ -99,12 +117,13 @@ def sst_detect_spikes_simple(
 
     pol = str(polarity).lower()
     y = fraw if pol.startswith('pos') else -fraw
+    y_detect = np.where(valid_mask & np.isfinite(y), y, -np.inf)
 
     kwargs = {'height': thr, 'distance': distance_samples}
     if prominence and float(prominence) > 0:
         kwargs['prominence'] = float(prominence)
 
-    peaks, _props = signal.find_peaks(y, **kwargs)
+    peaks, _props = signal.find_peaks(y_detect, **kwargs)
 
     params = {
         'fs': float(fs),
@@ -171,7 +190,11 @@ def sst_spike_correction_gui(
     if raw.size == 0:
         raise ValueError('Empty trace.')
 
-    fraw = highpass_filter(raw, cutoff=float(highpass_hz), fs=float(fs), order=int(highpass_order))
+    valid_mask = np.isfinite(raw)
+    raw_for_filter = _interp_nan_for_filter(raw)
+    fraw = highpass_filter(raw_for_filter, cutoff=float(highpass_hz), fs=float(fs), order=int(highpass_order))
+    fraw = np.asarray(fraw, dtype=float)
+    fraw[~valid_mask] = np.nan
 
     def _make_out_path():
         out_dir = save_dir if save_dir is not None else os.getcwd()
@@ -192,7 +215,9 @@ def sst_spike_correction_gui(
         spike_trace = np.zeros(raw.shape[0], dtype=np.uint8)
         final_spikes = np.asarray(final_spikes, dtype=np.int64)
         if final_spikes.size:
-            valid = final_spikes[(final_spikes >= 0) & (final_spikes < spike_trace.size)]
+            in_bounds = final_spikes[(final_spikes >= 0) & (final_spikes < spike_trace.size)]
+            valid = in_bounds[valid_mask[in_bounds]]
+            final_spikes = np.asarray(valid, dtype=np.int64)
             spike_trace[valid] = 1
 
         payload = {
@@ -200,6 +225,8 @@ def sst_spike_correction_gui(
             'spike_trace': spike_trace,
             'raw_trace': np.asarray(raw, dtype=np.float32),
             'filtered_trace': np.asarray(fraw, dtype=np.float32),
+            'valid_voltage_mask': np.asarray(valid_mask, dtype=bool),
+            'invalid_voltage_mask_is_nan': True,
             'detection_params': detection_params,
             'created_at': datetime.datetime.now().isoformat(timespec='seconds'),
             'method': 'sst_highpass_find_peaks_gui',
@@ -222,7 +249,8 @@ def sst_spike_correction_gui(
         kwargs = {'height': thr, 'distance': distance_samples}
         if prominence and float(prominence) > 0:
             kwargs['prominence'] = float(prominence)
-        peaks, _props = signal.find_peaks(y, **kwargs)
+        y_detect = np.where(np.isfinite(y), y, -np.inf)
+        peaks, _props = signal.find_peaks(y_detect, **kwargs)
         params = {
             'fs': float(fs),
             'highpass_hz': float(highpass_hz),

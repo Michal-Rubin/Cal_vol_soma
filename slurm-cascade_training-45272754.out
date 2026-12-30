@@ -1,0 +1,38 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/PyrLowFR.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell
+  model family:  GC8m_EX_30hz_smothing50ms_CA1
+  variants:      f01_p8
+  noise levels:  2,4,6,8,10,14,19
+  ensemble size: 5
+  kernel:        Cascade38
+  force retrain: 0
+  force reeval:  0
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/notebooks/cascade_training_20260603_171228.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summary/2026/Pyr/cascade_training_cluster/reports_leave_one_cell/logs/cascade_training_20260603_171228.log
+[NbConvertApp] Converting notebook /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training.ipynb to notebook
+2026-06-03 17:12:41.435847: I tensorflow/core/platform/cpu_feature_guard.cc:193] This TensorFlow binary is optimized with oneAPI Deep Neural Network Library (oneDNN) to use the following CPU instructions in performance-critical operations:  AVX2 AVX512F AVX512_VNNI FMA
+To enable them in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-06-03 17:12:45.151658: I tensorflow/core/util/util.cc:169] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-06-03 17:12:47.230248: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcudart.so.11.0'; dlerror: libcudart.so.11.0: cannot open shared object file: No such file or directory
+2026-06-03 17:12:47.230292: I tensorflow/stream_executor/cuda/cudart_stub.cc:29] Ignore above cudart dlerror if you do not have a GPU set up on your machine.
+2026-06-03 17:12:47.932535: E tensorflow/stream_executor/cuda/cuda_blas.cc:2981] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+2026-06-03 17:13:01.408445: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libnvinfer.so.7'; dlerror: libnvinfer.so.7: cannot open shared object file: No such file or directory
+2026-06-03 17:13:01.409038: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libnvinfer_plugin.so.7'; dlerror: libnvinfer_plugin.so.7: cannot open shared object file: No such file or directory
+2026-06-03 17:13:01.409051: W tensorflow/compiler/tf2tensorrt/utils/py_utils.cc:38] TF-TRT Warning: Cannot dlopen some TensorRT libraries. If you would like to use Nvidia GPU with TensorRT, please make sure the missing libraries mentioned above are installed properly.
+2026-06-03 17:13:15.462523: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcudart.so.11.0'; dlerror: libcudart.so.11.0: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.463000: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcublas.so.11'; dlerror: libcublas.so.11: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.463446: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcublasLt.so.11'; dlerror: libcublasLt.so.11: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.463948: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcufft.so.10'; dlerror: libcufft.so.10: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.474047: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcusolver.so.11'; dlerror: libcusolver.so.11: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.474515: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcusparse.so.11'; dlerror: libcusparse.so.11: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.475008: W tensorflow/stream_executor/platform/default/dso_loader.cc:64] Could not load dynamic library 'libcudnn.so.8'; dlerror: libcudnn.so.8: cannot open shared object file: No such file or directory
+2026-06-03 17:13:15.475035: W tensorflow/core/common_runtime/gpu/gpu_device.cc:1934] Cannot dlopen some GPU libraries. Please make sure the missing libraries mentioned above are installed properly if you would like to use GPU. Follow the guide at https://www.tensorflow.org/install/gpu for how to download and setup the required libraries for your platform.
+Skipping registering GPU devices...
+2026-06-03 17:13:15.486007: I tensorflow/core/platform/cpu_feature_guard.cc:193] This TensorFlow binary is optimized with oneAPI Deep Neural Network Library (oneDNN) to use the following CPU instructions in performance-critical operations:  AVX2 AVX512F AVX512_VNNI FMA
+To enable them in other operations, rebuild TensorFlow with the appropriate compiler flags.

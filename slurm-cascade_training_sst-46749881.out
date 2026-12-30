@@ -1,0 +1,40 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_sst.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/SST_Final.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell
+  model family:  GC8m_SST_30hz_smothing50ms
+  variants:      f01_p8
+  noise levels:  2,6,10,19
+  ensemble size: 5
+  batch size:    256
+  epochs:        20
+  transfer:      1
+  template:      Interneurons_GC8+_30Hz_smoothing50ms_high_noise
+  kernel:        CascadeGPU
+  force retrain: 0
+  force reeval:  0
+  retrain before:
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell/notebooks/cascade_training_sst_20260616_152337.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell/logs/cascade_training_sst_20260616_152337.log
+[NbConvertApp] Converting notebook /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_sst.ipynb to notebook
+2026-06-16 15:25:39.719595: I tensorflow/core/util/port.cc:113] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-06-16 15:25:39.761717: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:9261] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-06-16 15:25:39.761753: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:607] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-06-16 15:25:39.762748: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1515] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+2026-06-16 15:25:39.768947: I tensorflow/core/platform/cpu_feature_guard.cc:182] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F AVX512_VNNI FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-06-16 15:25:40.771565: W tensorflow/compiler/tf2tensorrt/utils/py_utils.cc:38] TF-TRT Warning: Could not find TensorRT
+2026-06-16 15:25:42.092186: W tensorflow/core/common_runtime/gpu/gpu_bfc_allocator.cc:47] Overriding orig_value setting because the TF_FORCE_GPU_ALLOW_GROWTH environment variable is set. Original config value was 0.
+2026-06-16 15:25:42.093142: I tensorflow/core/common_runtime/gpu/gpu_device.cc:1929] Created device /job:localhost/replica:0/task:0/device:GPU:0 with 9612 MB memory:  -> device: 0, name: NVIDIA GeForce RTX 2080 Ti, pci bus id: 0000:3d:00.0, compute capability: 7.5
+2026-06-16 15:25:44.349009: I external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:454] Loaded cuDNN version 8904
+2026-06-16 15:25:44.427049: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-16 15:25:44.530852: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-16 15:25:45.058401: I external/local_xla/xla/service/service.cc:168] XLA service 0x7f596110f3e0 initialized for platform CUDA (this does not guarantee that XLA will be used). Devices:
+2026-06-16 15:25:45.058435: I external/local_xla/xla/service/service.cc:176]   StreamExecutor device (0): NVIDIA GeForce RTX 2080 Ti, Compute Capability 7.5
+2026-06-16 15:25:45.062660: I tensorflow/compiler/mlir/tensorflow/utils/dump_mlir_util.cc:269] disabling MLIR crash reproducer, set env var `MLIR_CRASH_REPRODUCER_DIRECTORY` to enable.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1781612745.106596 1188548 device_compiler.h:186] Compiled cluster using XLA!  This line is logged at most once for the lifetime of the process.

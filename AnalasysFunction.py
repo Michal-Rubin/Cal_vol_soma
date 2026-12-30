@@ -2202,16 +2202,19 @@ def remove_Frame_Multi(TraceV, TraceC, SpikeIdx, TimeV, TimeC, mot):
     plt.close(fig)
 
     # -------------------------------
-    # Apply cuts
+    # Apply masks as NaN without changing frame indices.
     # -------------------------------
-    New_TraceV = TraceV[mask_V]
-    New_TimeV = TimeV[mask_V]
-    New_Mot = mot[mask_V]
+    New_TraceV = TraceV.astype(float, copy=True)
+    New_TraceV[~mask_V] = np.nan
+    New_TimeV = TimeV.copy()
+    New_Mot = mot.astype(float, copy=True)
+    New_Mot[~mask_V] = np.nan
 
-    New_TraceC = TraceC[mask_C]
-    New_TimeC = TimeC[mask_C]
+    New_TraceC = TraceC.astype(float, copy=True)
+    New_TraceC[~mask_C] = np.nan
+    New_TimeC = TimeC.copy()
 
-    New_SpikeIdx = np.flatnonzero(spike_bool[mask_V])
+    New_SpikeIdx = SpikeIdx[mask_V[SpikeIdx]]
 
     return New_TraceV,New_TraceC,New_SpikeIdx,New_TimeV,New_TimeC,New_Mot, mask_V, mask_C,
     

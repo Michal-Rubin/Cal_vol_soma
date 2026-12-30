@@ -59,10 +59,24 @@ import caiman as cm
 import sys
 import scipy.signal as sc
 import matplotlib as mpl
+from scipy.ndimage import percentile_filter, gaussian_filter1d
 mpl.use("Qt5Agg")   # or "TkAgg" if Qt causes issues
 # Add the folder containing your BatchRunSpatialFootLocal.py
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from BatchRunSpatialFootLocal import get_rois_mask,volS,trace_extraction,save_volpy_plots,get_calROImask
+
+
+def _safe_tiff_load(path, prefer_memmap=True):
+    path = str(path)
+    if prefer_memmap:
+        try:
+            return tiff.memmap(path)
+        except Exception:
+            pass
+    try:
+        return tiff.imread(path)
+    except OSError as exc:
+        raise OSError(f"Failed to read TIFF: {path} | {exc}") from exc
 
 # Extracting ThorSync File
 def extracTHorsync(dataPath):
@@ -115,7 +129,21 @@ def startframe(Cal , Vol, DAQ ,CalTrace, VolTrace):
     #Indexvol = VolFrame[0]
     return IndexCal, IndexDaq ,frame_startVol, DAqDF
 
+def detrend_func(t, data):
+    def exp_func(x, a, b, c):
+        return a * np.exp(-b * x) + c
+    popt, pcov = curve_fit(exp_func, t, data, p0=[920, 1/10000, 0], maxfev=10000)
+    detrend_data = data - exp_func(t, *popt)
+    return detrend_data
 
+def CalvolDF(voltageT, sr_hz=500.0, baseline_percentile=8.0):
+    raw_F = np.asarray(voltageT, dtype=float).ravel()
+    detVol = detrend_func(np.arange(len(raw_F)), raw_F)
+    F0 = float(np.nanpercentile(detVol, float(baseline_percentile)))
+    
+
+    dff = (detVol - F0) / F0
+    return dff
 
 
 def syncParam(TS_path):
@@ -314,9 +342,9 @@ def SyncCalVol(thP,mc_Path,cal_Path,spatialFootTr):
     #plt.show() 
     MotAx = np.arange(len(MotorSync) )/ 500 
     #print(np.max(MotAx))
-    Vol = tiff.imread(mc_Path)
+    Vol = _safe_tiff_load(mc_Path, prefer_memmap=True)
     #Cal = CalNormCor(cal_Path)
-    Cal = tiff.imread(cal_Path)
+    Cal = _safe_tiff_load(cal_Path, prefer_memmap=True)
     # spatialFootTr can be a DataFrame from CSV (2D) or ndarray (2D/3D).
     # Convert once and always slice on axis 0 only.
     if isinstance(spatialFootTr, pd.DataFrame):
@@ -635,8 +663,14 @@ if __name__  == "__main__":
                 r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\19-11-2025-awake\fov19',
                 r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\19-11-2025-awake\fov20'
                   ]
-    DB = pd.read_csv(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\SST_Final.csv')
-    input_folders = list(DB['Link'])
+    DB = pd.read_csv(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\PyrHighFR.csv')
+    input_folders = []
+    for link in DB['Link'].dropna().astype(str):
+        folder = link.strip()
+        if os.path.basename(folder).lower().startswith("cell"):
+            folder = os.path.dirname(folder)
+        if folder not in input_folders:
+            input_folders.append(folder)
     # values = DB['SNR'].tolist()
     # #r = DB.iloc[[idx for idx,i in enumerate(values) if i > 4.1]]
     # r = DB
@@ -695,6 +729,8 @@ if __name__  == "__main__":
         
         for i in range(len(cellL)):
             cal_roi_mask = cal_rr[i]
+            Vol_mask = rr[i]
+
             # Get coordinates of all True pixels
             ys, xs = np.where(cal_roi_mask)
             spF = []
@@ -707,10 +743,14 @@ if __name__  == "__main__":
             mask[mask == 0] = np.nan
             Output, x = volS(cellL[i], rr[i], SyncVol, currP, lowFr_filt=0.5, Hp_Filt=20, param_meth = 'adaptive_threshold')
             Output['traw'] = Output['traw'] - Output['traw'].min()
-
+            VOLPYdf = Output['dFF']
+            raw_roi_df = trace_extraction(SyncVol, rr[i:i+1])
+            raw_roi_trace = raw_roi_df.iloc[:, 0].to_numpy()
+            volDF = CalvolDF(raw_roi_trace)
             save_volpy_plots(currP, cellL[i] , meanImage, Output)
             combined_output = None
             ref_baseline = None
+
             #qixin says no chunking for the spatial foot print
             # for t,p in enumerate(allP):
             #     #diffult params for sst- 
@@ -770,11 +810,20 @@ if __name__  == "__main__":
             calSpath = os.path.join(new_folder,'SyncCal.tif')
             tifffile.imwrite(calSpath,SyncCALcur.astype('float16'),bigtiff=True)
             TracPpath = os.path.join(new_folder,'volTrace.csv')
+            RawRoiTracePath = os.path.join(new_folder,'volTraceRawROI.csv')
+            dfRoiTracePath = os.path.join(new_folder,'VolTraceDFReal.csv')
             SpikeTimePath = os.path.join(new_folder,'SpikeIdx.csv')
             VOLaxPATH =   os.path.join(new_folder,'volTime.csv')
             calaxPATH =  os.path.join(new_folder,'calTime.csv')
+            volpyDfTracePath = os.path.join(new_folder,'volVolpyDF.csv')
             df = pd.DataFrame(trace, columns=['trace'])  # create df with column name
             df.to_csv(TracPpath, index=False)            # save without row index
+            dfvp = pd.DataFrame(VOLPYdf, columns=['trace'])  # create df with column name
+            dfvp.to_csv(volpyDfTracePath, index=False)    
+            df_raw = pd.DataFrame(raw_roi_trace, columns=['trace'])
+            df_raw.to_csv(RawRoiTracePath, index=False)
+            dff_raw = pd.DataFrame(volDF, columns=['trace'])
+            dff_raw.to_csv(dfRoiTracePath, index=False)
             dfS = pd.DataFrame(spikes, columns=['spike_idx'])  # create df with column name
             dfS.to_csv(SpikeTimePath, index=False)
             dfv = pd.DataFrame(volAX, columns=['time'])  # create df with column name

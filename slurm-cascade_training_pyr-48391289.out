@@ -1,0 +1,46 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_local.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/PyrLowFR.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell
+  model family:  GC8m_EX_30hz_smothing50ms_CA1
+  variants:      f01_p8
+  noise levels:  2,6,10,19
+  ensemble size: 5
+  batch size:    256
+  epochs:        20
+  transfer:      1
+  template:      GC8_EXC_30Hz_smoothing25ms_high_noise
+  kernel:        CascadeGPU
+  force retrain: 0
+  force reeval:  0
+  retrain before:2026-06-07
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell/notebooks/cascade_training_local_20260621_180806.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell/logs/cascade_training_local_20260621_180806.log
+[NbConvertApp] Converting notebook /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_local.ipynb to notebook
+2026-06-21 18:08:57.347573: I tensorflow/core/util/port.cc:113] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-06-21 18:08:57.373690: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:9261] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-06-21 18:08:57.373753: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:607] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-06-21 18:08:57.374460: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1515] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+2026-06-21 18:08:57.379716: I tensorflow/core/platform/cpu_feature_guard.cc:182] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F AVX512_VNNI AVX512_BF16 AVX_VNNI FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-06-21 18:09:00.119167: W tensorflow/compiler/tf2tensorrt/utils/py_utils.cc:38] TF-TRT Warning: Could not find TensorRT
+2026-06-21 18:09:04.673449: W tensorflow/core/common_runtime/gpu/gpu_device.cc:2348] TensorFlow was not built with CUDA kernel binaries compatible with compute capability 12.0. CUDA kernels will be jit-compiled from PTX, which could take 30 minutes or longer.
+2026-06-21 18:09:04.680933: W tensorflow/core/common_runtime/gpu/gpu_device.cc:2348] TensorFlow was not built with CUDA kernel binaries compatible with compute capability 12.0. CUDA kernels will be jit-compiled from PTX, which could take 30 minutes or longer.
+2026-06-21 18:09:04.779384: W tensorflow/core/common_runtime/gpu/gpu_bfc_allocator.cc:47] Overriding orig_value setting because the TF_FORCE_GPU_ALLOW_GROWTH environment variable is set. Original config value was 0.
+2026-06-21 18:09:04.780167: I tensorflow/core/common_runtime/gpu/gpu_device.cc:1929] Created device /job:localhost/replica:0/task:0/device:GPU:0 with 94893 MB memory:  -> device: 0, name: NVIDIA RTX PRO 6000 Blackwell Server Edition, pci bus id: 0000:8c:00.0, compute capability: 12.0
+2026-06-21 18:09:05.810939: I external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:454] Loaded cuDNN version 8904
+2026-06-21 18:09:05.929700: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-21 18:09:07.178876: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-21 18:09:07.632580: I external/local_xla/xla/service/service.cc:168] XLA service 0x556adb2b0440 initialized for platform CUDA (this does not guarantee that XLA will be used). Devices:
+2026-06-21 18:09:07.632622: I external/local_xla/xla/service/service.cc:176]   StreamExecutor device (0): NVIDIA RTX PRO 6000 Blackwell Server Edition, Compute Capability 12.0
+2026-06-21 18:09:07.635760: I tensorflow/compiler/mlir/tensorflow/utils/dump_mlir_util.cc:269] disabling MLIR crash reproducer, set env var `MLIR_CRASH_REPRODUCER_DIRECTORY` to enable.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1782054547.667104 3309538 device_compiler.h:186] Compiled cluster using XLA!  This line is logged at most once for the lifetime of the process.
+[NbConvertApp] Writing 262921766 bytes to /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell/notebooks/cascade_training_local_20260621_180806.ipynb
+Finished CASCADE training. Executed notebook: /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell/notebooks/cascade_training_local_20260621_180806.ipynb
+Models:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/models_leave_one_cell
+Reports: /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/Pyr/cascade_training_cluster/transfer_trained/reports_leave_one_cell

@@ -324,7 +324,7 @@ def plotVolCal(path, VolAX, CALax, CalTrace, VolTrace, spikeIDX, Name="syncVolCA
     fig2.write_html(os.path.join(path, "spikeDET.html"))
     fig2.write_image(os.path.join(path, "spikeDET.svg"))
 ## load  vidios
-homePath = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\RUGC44\L\21-01-2026-ans\fov18'
+homePath = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov7'
 rr = get_rois_mask(homePath)
 plot_roi_masks(rr)
 suit2Path = os.path.join(homePath,'sync','cal','suite2p','plane0','F.npy')
@@ -343,7 +343,6 @@ if os.path.exists(suit2Path):
         selctROI =  selctROI.split(',')
         selctROI = [int(x) for x in selctROI]
         CalTrace = np.array(CalTrace[selctROI])
-
 
 MiceName = input("what is mice name?")
 globalImagingSeshion = input("seshion number")
@@ -386,7 +385,7 @@ for i in range(len(rr)):
     RelCal = CalTrace[i,:]
     RelCalDF = CalDf[i,:]
     CalPath = os.path.join(currP,'calTraceNB.csv')
-    CalDFPath = os.path.join(currP,'calTraceNBdf..csv')
+    CalDFPath = os.path.join(currP,'calTraceNBdf.csv')
     VolDFPath = os.path.join(currP,'volTrace.csv')
     
     tVOL = np.linspace(0, (len(TraceDF)/500), len(TraceDF))

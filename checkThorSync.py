@@ -79,12 +79,12 @@ def fps_from_indices(frame_idx, SR=30000.0):
 
 
 
-input_folder = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\RL-REAL\fov2'
+input_folder = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc46\R\04-02-2026-MOTOR\FOV1'
 
 SR = 30000  # ThorSync sampling rate in Hz-+ *-
 
 
-thorSyncF = os.path.join(input_folder, 'TS_0274','Episode_0000.h5')
+thorSyncF = os.path.join(input_folder, 'TS_0097','Episode_0000.h5')
 FullThor , chanName , subName = extracTHorsync(thorSyncF)
 calFrame , VolFrame, volFrameO, DAQ = frameSync(FullThor , chanName , subName)
 # plt.plot(volFrameO)

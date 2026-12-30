@@ -1,0 +1,3 @@
+cell_type,median_lag_s,n_recordings,lag_source
+Pyr,0.16683350016683351,51,smoothed traces
+SST,0.13745704467353903,82,unsmoothed traces

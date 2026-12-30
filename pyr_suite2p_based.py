@@ -227,6 +227,11 @@ def _is_rm_complex_highplateau_pkl(path):
     if not isinstance(path, str) or path.strip() == "":
         return False
     name = os.path.basename(str(path))
+    if os.path.basename(os.path.dirname(os.path.normpath(str(path)))).lower() == "v9" and name.lower() in {
+        "spike_detection_refined_new_before_complex_event_postpeak_cleanup.pkl",
+        "spike_detection_refined_new.pkl",
+    }:
+        return True
     return bool(
         re.search(
             r"^spike_detection_refined_new(?P<suf>[mr]\d+)?_rm_complex_(eventpostpeak|highplateau)\.pkl$",
@@ -307,6 +312,29 @@ def _find_preferred_spike_pkls(cell_folder):
             key=lambda kv: (suffix_rank(kv[0]), kv[0], os.path.basename(kv[1][1]).lower()),
         )
     ]
+
+
+def _find_v9_spike_pkls(cell_folder):
+    """Return the highest-priority full-recording V9 spike PKL."""
+    v9_folder = os.path.join(cell_folder, "v9")
+    for name in (
+        "spike_detection_refined_new_before_complex_event_postpeak_cleanup.pkl",
+        "spike_detection_refined_new.pkl",
+    ):
+        pkl_path = os.path.join(v9_folder, name)
+        if os.path.isfile(pkl_path):
+            return [pkl_path]
+    return []
+
+
+def _loaded_cells_use_v9(loaded_cells):
+    loaded = [c for c in loaded_cells if bool(c.get("loaded", False))]
+    return bool(loaded) and all(str(c.get("spike_source", "legacy")).lower() == "v9" for c in loaded)
+
+
+def _append_v9_output_subfolder(path):
+    path = str(path)
+    return path if os.path.basename(os.path.normpath(path)).lower() == "v9" else os.path.join(path, "v9")
 
 
 def _pick_pkl(cell_folder, pkl_path=None):
@@ -491,6 +519,56 @@ def _dff_from_percentile(trace, percentile):
     return (x - p) / denom, float(p)
 
 
+def _cascade_standard_noise(trace_dff, frame_rate_hz):
+    x = np.asarray(trace_dff, dtype=float).ravel()
+    fr = float(frame_rate_hz)
+    if x.size < 2 or (not np.isfinite(fr)) or fr <= 0:
+        return np.nan, np.nan, 0
+    prev = x[:-1]
+    nxt = x[1:]
+    finite_pairs = np.isfinite(prev) & np.isfinite(nxt)
+    if int(np.sum(finite_pairs)) == 0:
+        return np.nan, np.nan, 0
+    median_frame_diff_dff = float(np.nanmedian(np.abs(nxt[finite_pairs] - prev[finite_pairs])))
+    noise_percent_hz_neg_half = float((median_frame_diff_dff * 100.0) / np.sqrt(fr))
+    return noise_percent_hz_neg_half, median_frame_diff_dff, int(np.sum(finite_pairs))
+
+
+def _isi_cv_from_spike_idx(spike_idx_vol, vol_sr_hz, vol_mask=None, vol_len=None):
+    spk = np.asarray(spike_idx_vol, dtype=float).ravel()
+    spk = spk[np.isfinite(spk)]
+    spk = np.unique(spk.astype(int))
+    sr = float(vol_sr_hz)
+    if spk.size < 3 or (not np.isfinite(sr)) or sr <= 0:
+        return np.nan, np.nan, np.nan, int(max(0, spk.size - 1))
+    if vol_len is None:
+        vol_len = int(np.nanmax(spk) + 1) if spk.size else 0
+    vol_len = int(max(0, vol_len))
+    if vol_mask is not None and vol_len > 0:
+        mask = _normalize_bool_mask(vol_mask, vol_len)
+        spk = spk[(spk >= 0) & (spk < vol_len)]
+        if spk.size < 3:
+            return np.nan, np.nan, np.nan, int(max(0, spk.size - 1))
+        valid_intervals = []
+        for s0, s1 in zip(spk[:-1], spk[1:]):
+            lo = int(max(0, min(s0, s1)))
+            hi = int(min(vol_len - 1, max(s0, s1)))
+            if hi <= lo:
+                continue
+            if bool(np.all(mask[lo : hi + 1])):
+                valid_intervals.append(float(hi - lo) / sr)
+        isi_s = np.asarray(valid_intervals, dtype=float)
+    else:
+        isi_s = np.diff(spk.astype(float)) / sr
+    isi_s = isi_s[np.isfinite(isi_s) & (isi_s > 0)]
+    if isi_s.size < 2:
+        return np.nan, np.nan, np.nan, int(isi_s.size)
+    mean_isi_s = float(np.nanmean(isi_s))
+    std_isi_s = float(np.nanstd(isi_s))
+    isi_cv = float(std_isi_s / mean_isi_s) if abs(mean_isi_s) > 1e-12 else np.nan
+    return isi_cv, mean_isi_s, std_isi_s, int(isi_s.size)
+
+
 def _state_suffix_order(n_segments):
     out = []
     for i in range(int(max(0, n_segments))):
@@ -620,6 +698,7 @@ def load_cells_with_spike_pkls(
     vol_sr_hz=FS_VOL_HZ_DEFAULT,
     require_existing_dirs=True,
     motor_mode="chunked",
+    spike_source="legacy",
 ):
     """
     Load per-cell voltage/calcium traces + spike PKLs for suite2p-based workflows.
@@ -629,6 +708,8 @@ def load_cells_with_spike_pkls(
     2) direct path mode via `cell_paths`.
 
     Important loading behavior:
+      - `spike_source="v9"` loads the full-recording PKL from the cell's `v9` folder,
+        preferring the before-postpeak-cleanup file and falling back to the standard V9 PKL.
       - `main` state uses the full cell trace and the preferred spike PKL.
       - corrected high-plateau-removal PKLs
         (`spike_detection_refined_new{suffix}_rm_complex_highplateau.pkl`) are preferred
@@ -653,6 +734,13 @@ def load_cells_with_spike_pkls(
     motor_mode = str(motor_mode).strip().lower()
     if motor_mode not in {"chunked", "merged", "full"}:
         raise ValueError("motor_mode must be 'chunked', 'merged', or 'full'")
+    spike_source = str(spike_source).strip().lower()
+    if spike_source not in {"legacy", "v9"}:
+        raise ValueError("spike_source must be 'legacy' or 'v9'")
+    if spike_source == "v9":
+        if motor_mode != "full":
+            print(f"[INFO] spike_source='v9' uses the full recording; motor_mode='{motor_mode}' is treated as 'full'.")
+        motor_mode = "full"
     if len(specs) == 0:
         raise ValueError("No cell paths were provided/found. Use db_path and/or cell_paths.")
 
@@ -770,7 +858,7 @@ def load_cells_with_spike_pkls(
         spks_roi_masked[~cal_mask] = np.nan
 
         # PKLs + motor state handling
-        pkl_paths = _find_preferred_spike_pkls(cell_folder)
+        pkl_paths = _find_v9_spike_pkls(cell_folder) if spike_source == "v9" else _find_preferred_spike_pkls(cell_folder)
         pkl_suffix_to_path = {_suffix_from_pkl_name(p).lower(): p for p in pkl_paths}
         has_full_trace_pkl = "main" in pkl_suffix_to_path
         has_motor_suffix_pkls = any(re.fullmatch(r"[mr]\d+", k) for k in pkl_suffix_to_path.keys())
@@ -851,7 +939,7 @@ def load_cells_with_spike_pkls(
             if is_motor and motor_mode == "full" and not has_full_trace_pkl:
                 main_pkl = None
             else:
-                main_pkl = _pick_pkl(cell_folder, pkl_path=None) if len(pkl_paths) > 0 else None
+                main_pkl = pkl_suffix_to_path.get("main", pkl_paths[0] if len(pkl_paths) > 0 else None)
             main_data = None
             if main_pkl is not None and os.path.isfile(main_pkl):
                 with open(main_pkl, "rb") as f:
@@ -883,6 +971,7 @@ def load_cells_with_spike_pkls(
             {
                 "cell_path": cell_folder,
                 "loaded": True,
+                "spike_source": spike_source,
                 "from_db": bool(spec.get("from_db", False)),
                 "brain_state": spec.get("brain_state", ""),
                 "is_motor": bool(is_motor),
@@ -2078,7 +2167,7 @@ def _plot_under_over_stacked_bars(event_df, title, save_html, save_svg=None, tot
     fig.update_layout(
         template="simple_white",
         width=1900,
-        height=1450,
+        height=1750,
         barmode="stack",
         title=title,
         legend=dict(orientation="h"),
@@ -2178,6 +2267,8 @@ def evaluate_suite2p_spks_as_continuous_activity(
             out[: n - lag] = x[lag:]
         return out
 
+    use_v9_output = _loaded_cells_use_v9(loaded_cells)
+
     for cell in loaded_cells:
         if not bool(cell.get("loaded", False)):
             continue
@@ -2189,6 +2280,8 @@ def evaluate_suite2p_spks_as_continuous_activity(
         max_lag_frames = int(round(float(max_lag_s) * float(cal_sr)))
 
         out_dir = os.path.join(cell_path, str(out_subdir))
+        if str(cell.get("spike_source", "legacy")).lower() == "v9":
+            out_dir = _append_v9_output_subfolder(out_dir)
         os.makedirs(out_dir, exist_ok=True)
         cell_event_rows = []
         cell_event_rows_closest_pre500 = []
@@ -2975,6 +3068,8 @@ def evaluate_suite2p_spks_as_continuous_activity(
     valid = res_df.loc[res_df["ok"] == True].copy() if ("ok" in res_df.columns) else pd.DataFrame()
     if summary_out_dir is not None:
         summary_out_dir = str(summary_out_dir)
+        if use_v9_output:
+            summary_out_dir = _append_v9_output_subfolder(summary_out_dir)
         os.makedirs(summary_out_dir, exist_ok=True)
         summary_file_prefix = "" if summary_file_prefix is None else str(summary_file_prefix)
         summary_title_label = "Prediction" if summary_title_label is None else str(summary_title_label)
@@ -4172,6 +4267,70 @@ def _event_count_summary_from_state_pkl(pkl_data, vol_len, vol_sr):
     }
 
 
+def _event_type_mean_isi_summary_from_state_pkl(pkl_data, vol_len, vol_sr):
+    try:
+        ev_list = _events_from_pkl_same_as_pyr_event_cal2(
+            pkl_data,
+            trace_len_v=int(vol_len),
+            fs_v_hz=float(vol_sr),
+            isi_ms=EVENT_ISI_MS_DEFAULT,
+        )
+    except Exception:
+        ev_list = []
+    complex_isi = []
+    simple_burst_isi = []
+    complex_next_spike_isi = []
+    simple_burst_next_spike_isi = []
+    all_spikes = []
+    for ev in ev_list:
+        spikes = pe._as_sorted_unique_int(ev.get("spikes", []))
+        if spikes.size > 0:
+            all_spikes.extend(spikes.astype(int).tolist())
+    all_spikes = np.asarray(sorted(set(all_spikes)), dtype=int)
+    for ev in ev_list:
+        cls, n_spikes = _event_class_and_size(ev)
+        spikes = pe._as_sorted_unique_int(ev.get("spikes", []))
+        if spikes.size < 2:
+            isi_s = np.asarray([], dtype=float)
+        else:
+            isi_s = np.diff(spikes.astype(float)) / float(vol_sr)
+            isi_s = isi_s[np.isfinite(isi_s) & (isi_s > 0)]
+        if cls == "complex":
+            if isi_s.size > 0:
+                complex_isi.extend(isi_s.tolist())
+            if all_spikes.size > 0 and spikes.size > 0:
+                later = all_spikes[all_spikes > int(spikes[-1])]
+                if later.size > 0:
+                    complex_next_spike_isi.append(float((int(later[0]) - int(spikes[-1])) / float(vol_sr)))
+        elif cls == "simple" and int(n_spikes) >= 2:
+            if isi_s.size > 0:
+                simple_burst_isi.extend(isi_s.tolist())
+            if all_spikes.size > 0 and spikes.size > 0:
+                later = all_spikes[all_spikes > int(spikes[-1])]
+                if later.size > 0:
+                    simple_burst_next_spike_isi.append(float((int(later[0]) - int(spikes[-1])) / float(vol_sr)))
+
+    def _summary(vals):
+        vals = np.asarray(vals, dtype=float)
+        vals = vals[np.isfinite(vals) & (vals > 0)]
+        return float(np.nanmean(vals)) if vals.size > 0 else np.nan, int(vals.size)
+
+    complex_mean, complex_n = _summary(complex_isi)
+    simple_burst_mean, simple_burst_n = _summary(simple_burst_isi)
+    complex_next_mean, complex_next_n = _summary(complex_next_spike_isi)
+    simple_burst_next_mean, simple_burst_next_n = _summary(simple_burst_next_spike_isi)
+    return {
+        "complex_event_mean_isi_s": complex_mean,
+        "complex_event_n_isi": int(complex_n),
+        "simple_burst_event_mean_isi_s": simple_burst_mean,
+        "simple_burst_event_n_isi": int(simple_burst_n),
+        "complex_event_to_next_spike_mean_isi_s": complex_next_mean,
+        "complex_event_to_next_spike_n": int(complex_next_n),
+        "simple_burst_event_to_next_spike_mean_isi_s": simple_burst_next_mean,
+        "simple_burst_event_to_next_spike_n": int(simple_burst_next_n),
+    }
+
+
 def _build_state_true_pred_for_compare(
     cell,
     st,
@@ -4303,6 +4462,7 @@ def _build_state_true_pred_for_compare(
         "vol_len": int(vol_len),
         "cal_trace": np.asarray(cal_trace, dtype=float),
         "vol_trace": np.asarray(vol_trace, dtype=float).ravel(),
+        "vol_mask": np.asarray(vol_mask, dtype=bool),
         "spk_idx": np.asarray(spk_idx, dtype=int),
         "true_fr_raw": np.asarray(true_fr_raw, dtype=float),
         "true_fr": np.asarray(true_fr, dtype=float),
@@ -4493,10 +4653,12 @@ def _plot_complex_event_temporal_bias(
     return fig
 
 
-def _save_model_compare_bias_metric_subplots(fig, metrics, row_modes, save_html, save_svg, title):
+def _save_model_compare_bias_metric_subplots(fig, metrics, row_modes, save_html, save_svg, title, pearson_sig_df=None):
     """Save each panel from the model-comparison figure as standalone HTML/SVG."""
     html_root, _ = os.path.splitext(str(save_html))
     svg_root, _ = os.path.splitext(str(save_svg)) if save_svg else (None, None)
+    subplot_dir = _model_compare_subplot_dir(save_html)
+    subplot_svg_dir = _model_compare_subplot_svg_dir(save_svg)
     n_cols = len(metrics)
 
     for row_idx, mode_name in enumerate(row_modes, start=1):
@@ -4537,17 +4699,195 @@ def _save_model_compare_bias_metric_subplots(fig, metrics, row_modes, save_html,
                 title_text=("pearson correlation" if is_pearson_panel else "value"),
                 **yaxis_kwargs,
             )
+            if is_pearson_panel and str(mode_name).lower() == "unscaled":
+                sig_text = _pearson_significance_annotation_text(pearson_sig_df)
+                if sig_text:
+                    panel_fig.add_annotation(
+                        x=0.02,
+                        y=0.98,
+                        xref="paper",
+                        yref="paper",
+                        text=sig_text,
+                        showarrow=False,
+                        xanchor="left",
+                        yanchor="top",
+                        align="left",
+                        font=dict(size=11, color="black"),
+                        bgcolor="rgba(255,255,255,0.72)",
+                    )
 
-            stem = f"{html_root}_subplot{panel_idx:02d}_{mode_label}_{metric}"
+            stem = os.path.join(subplot_dir, f"subplot{panel_idx:02d}_{mode_label}_{metric}")
             panel_html = f"{stem}.html"
             panel_fig.write_html(panel_html)
-            if svg_root is not None:
+            if subplot_svg_dir is not None:
                 try:
                     panel_fig.write_image(
-                        f"{svg_root}_subplot{panel_idx:02d}_{mode_label}_{metric}.svg"
+                        os.path.join(subplot_svg_dir, f"subplot{panel_idx:02d}_{mode_label}_{metric}.svg")
                     )
                 except Exception:
                     pass
+
+
+def _format_p_value_text(p_value):
+    p_value = _safe_float(p_value, default=np.nan)
+    if not np.isfinite(p_value):
+        return "p=NA"
+    if p_value < 1e-4:
+        return f"p={p_value:.1e}"
+    return f"p={p_value:.3f}"
+
+
+def _model_compare_subplot_dir(save_html):
+    html_root, _ = os.path.splitext(str(save_html))
+    out_dir = os.path.join(os.path.dirname(html_root), "subplot", os.path.basename(html_root))
+    os.makedirs(out_dir, exist_ok=True)
+    return out_dir
+
+
+def _model_compare_subplot_svg_dir(save_svg):
+    if save_svg is None:
+        return None
+    svg_root, _ = os.path.splitext(str(save_svg))
+    out_dir = os.path.join(os.path.dirname(svg_root), "subplot", os.path.basename(svg_root))
+    os.makedirs(out_dir, exist_ok=True)
+    return out_dir
+
+
+def _paired_wilcoxon_for_columns(pair_df, col_a, col_b, label):
+    out = {
+        "comparison": str(label),
+        "column_a": str(col_a),
+        "column_b": str(col_b),
+        "n_pairs": 0,
+        "mean_a": np.nan,
+        "mean_b": np.nan,
+        "mean_b_minus_a": np.nan,
+        "median_b_minus_a": np.nan,
+        "wilcoxon_statistic": np.nan,
+        "p_value_wilcoxon_two_sided": np.nan,
+        "test": "paired Wilcoxon signed-rank, two-sided",
+        "status": "not_run",
+    }
+    if pair_df is None or col_a not in pair_df.columns or col_b not in pair_df.columns:
+        out["status"] = "missing_columns"
+        return out
+    a = pd.to_numeric(pair_df[col_a], errors="coerce").to_numpy(dtype=float)
+    b = pd.to_numeric(pair_df[col_b], errors="coerce").to_numpy(dtype=float)
+    ok = np.isfinite(a) & np.isfinite(b)
+    a = a[ok]
+    b = b[ok]
+    out["n_pairs"] = int(a.size)
+    if a.size > 0:
+        diff = b - a
+        out["mean_a"] = float(np.nanmean(a))
+        out["mean_b"] = float(np.nanmean(b))
+        out["mean_b_minus_a"] = float(np.nanmean(diff))
+        out["median_b_minus_a"] = float(np.nanmedian(diff))
+    if a.size < 3:
+        out["status"] = "insufficient_pairs"
+        return out
+    diff = b - a
+    if not np.any(np.abs(diff) > 1e-12):
+        out["wilcoxon_statistic"] = 0.0
+        out["p_value_wilcoxon_two_sided"] = 1.0
+        out["status"] = "ok_all_differences_zero"
+        return out
+    try:
+        from scipy import stats as _scipy_stats
+
+        res = _scipy_stats.wilcoxon(a, b, alternative="two-sided", zero_method="wilcox")
+        out["wilcoxon_statistic"] = float(getattr(res, "statistic", res[0]))
+        out["p_value_wilcoxon_two_sided"] = float(getattr(res, "pvalue", res[1]))
+        out["status"] = "ok"
+    except Exception as exc:
+        out["status"] = f"failed:{type(exc).__name__}:{exc}"
+    return out
+
+
+def _build_model_compare_pearson_pair_table(metrics_df):
+    if metrics_df is None or len(metrics_df) == 0:
+        return pd.DataFrame()
+    df = metrics_df.copy()
+    if "ok" in df.columns:
+        df = df[df["ok"] == True].copy()
+    if len(df) == 0:
+        return pd.DataFrame()
+    if "model" in df.columns:
+        df["_base_model"] = df["model"].astype(str)
+    else:
+        df["_base_model"] = (
+            df.get("model_display", pd.Series(index=df.index, dtype=object))
+            .astype(str)
+            .str.replace(r"_(scaled|unscaled)$", "", regex=True)
+        )
+    if "calibration_mode" not in df.columns:
+        df["calibration_mode"] = "unscaled"
+    df["_mode"] = df["calibration_mode"].astype(str).str.lower()
+    group_cols = [col for col in ["cell_path", "state"] if col in df.columns]
+    if not group_cols:
+        group_cols = ["_row_id"]
+        df["_row_id"] = np.arange(len(df))
+
+    def _first_numeric(rows, col):
+        if col not in rows.columns:
+            return np.nan
+        vals = pd.to_numeric(rows[col], errors="coerce").to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+        return float(vals[0]) if vals.size > 0 else np.nan
+
+    rows = []
+    for key, group in df.groupby(group_cols, dropna=False):
+        if not isinstance(key, tuple):
+            key = (key,)
+        row = {col: val for col, val in zip(group_cols, key)}
+        row["calcium_nolag"] = _first_numeric(group, "pearson_corr_calcium_vs_true_fr_nolag")
+        row["calcium_lag"] = _first_numeric(group, "pearson_corr_calcium_vs_true_fr")
+        s2p = group[
+            (group["_base_model"].astype(str) == "suite2p")
+            & (group["_mode"].astype(str) == "unscaled")
+        ].copy()
+        row["suite2p_nolag"] = _first_numeric(s2p, "pearson_corr_true_vs_pred_nolag")
+        row["suite2p_lag"] = _first_numeric(s2p, "pearson_corr_true_vs_pred")
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _model_compare_pearson_significance(metrics_df, save_html=None):
+    pair_df = _build_model_compare_pearson_pair_table(metrics_df)
+    tests = pd.DataFrame(
+        [
+            _paired_wilcoxon_for_columns(pair_df, "calcium_nolag", "calcium_lag", "calcium lag-corrected vs no-lag"),
+            _paired_wilcoxon_for_columns(pair_df, "suite2p_nolag", "suite2p_lag", "suite2p lag-corrected vs no-lag"),
+            _paired_wilcoxon_for_columns(pair_df, "calcium_nolag", "suite2p_nolag", "suite2p no-lag vs raw calcium no-lag"),
+            _paired_wilcoxon_for_columns(pair_df, "calcium_lag", "suite2p_lag", "suite2p lag-corrected vs calcium lag-corrected"),
+        ]
+    )
+    if save_html is not None:
+        root, _ = os.path.splitext(str(save_html))
+        out_dir = os.path.dirname(str(root))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        _safe_to_csv(tests, f"{root}_subplot01_unscaled_pearson_corr_true_vs_pred_significance.csv", index=False)
+        _safe_to_csv(pair_df, f"{root}_subplot01_unscaled_pearson_corr_true_vs_pred_paired_values.csv", index=False)
+    return tests, pair_df
+
+
+def _pearson_significance_annotation_text(sig_df):
+    if sig_df is None or len(sig_df) == 0:
+        return ""
+    short_names = {
+        "calcium lag-corrected vs no-lag": "Ca lag vs no lag",
+        "suite2p lag-corrected vs no-lag": "S2P lag vs no lag",
+        "suite2p no-lag vs raw calcium no-lag": "S2P vs Ca no lag",
+        "suite2p lag-corrected vs calcium lag-corrected": "S2P vs Ca lag",
+    }
+    lines = []
+    for _, row in sig_df.iterrows():
+        name = short_names.get(str(row.get("comparison", "")), str(row.get("comparison", "")))
+        p_text = _format_p_value_text(row.get("p_value_wilcoxon_two_sided", np.nan))
+        n_pairs = int(_safe_float(row.get("n_pairs", 0), default=0))
+        lines.append(f"{name}: {p_text}, n={n_pairs}")
+    return "<br>".join(lines)
 
 
 def _plot_model_compare_bias_metrics(metrics_df, save_html, save_svg=None, title="Model compare bias metrics"):
@@ -4558,6 +4898,7 @@ def _plot_model_compare_bias_metrics(metrics_df, save_html, save_svg=None, title
         ("temporal_bias_index", "Temporal bias index<br>(post - pre) / (|post| + |pre|)"),
     ]
     df = metrics_df.copy()
+    pearson_sig_df, _pearson_pair_df = _model_compare_pearson_significance(df, save_html=save_html)
     has_mode = "calibration_mode" in df.columns
     split_rows = False
     if has_mode:
@@ -4883,6 +5224,33 @@ def _plot_model_compare_bias_metrics(metrics_df, save_html, save_svg=None, title
                 font=dict(size=11, color=str(color)),
             )
 
+    if pearson_sig_df is not None and len(pearson_sig_df) > 0:
+        target_row = None
+        for idx, mode_name in enumerate(row_modes, start=1):
+            if str(mode_name).lower() == "unscaled":
+                target_row = idx
+                break
+        if target_row is None and len(row_modes) == 1:
+            target_row = 1
+        if target_row is not None:
+            panel_idx = (target_row - 1) * len(metrics) + 1
+            axis_suffix = "" if panel_idx == 1 else str(panel_idx)
+            sig_text = _pearson_significance_annotation_text(pearson_sig_df)
+            if sig_text:
+                fig.add_annotation(
+                    x=0.02,
+                    y=0.98,
+                    xref=f"x{axis_suffix} domain",
+                    yref=f"y{axis_suffix} domain",
+                    text=sig_text,
+                    showarrow=False,
+                    xanchor="left",
+                    yanchor="top",
+                    align="left",
+                    font=dict(size=11, color="black"),
+                    bgcolor="rgba(255,255,255,0.72)",
+                )
+
     fig.update_yaxes(title_text="value", row=1, col=1)
     if split_rows:
         fig.update_yaxes(title_text="value", row=2, col=1)
@@ -4909,6 +5277,7 @@ def _plot_model_compare_bias_metrics(metrics_df, save_html, save_svg=None, title
         save_html=save_html,
         save_svg=save_svg,
         title=title,
+        pearson_sig_df=pearson_sig_df,
     )
     return fig
 
@@ -4919,6 +5288,7 @@ def _plot_model_compare_corr_vs_fr_stats(
     save_svg=None,
     title="Model compare correlation vs FR statistics",
     methods_to_include=None,
+    color_single_calcium_lag_by_brain_state=False,
 ):
     """Plot model correlation against real-FR summary statistics."""
     if metrics_df is None or len(metrics_df) == 0:
@@ -4945,6 +5315,34 @@ def _plot_model_compare_corr_vs_fr_stats(
     if not all(col in df.columns for col, _label in x_specs):
         return None
 
+    def _norm_cell_path_for_brain_state(value):
+        return str(value or "").strip().replace("/", "\\").lower()
+
+    brain_state_lookup = {}
+    for db_path in (
+        r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\PyrAll.csv",
+        r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\PyrLowFR.csv",
+    ):
+        try:
+            db = pd.read_csv(db_path)
+            if "Link" not in db.columns or "brainState" not in db.columns:
+                continue
+            for _, db_row in db.dropna(subset=["Link"]).iterrows():
+                key = _norm_cell_path_for_brain_state(db_row.get("Link", ""))
+                state_val = str(db_row.get("brainState", "")).strip().lower()
+                if key and state_val and state_val != "nan":
+                    brain_state_lookup[key] = state_val
+        except Exception:
+            pass
+
+    def _brain_state_from_row(row):
+        for col_name in ("brain_state", "brainState", "population"):
+            if col_name in row.index:
+                text = str(row.get(col_name, "")).strip().lower()
+                if text and text != "nan":
+                    return text
+        return brain_state_lookup.get(_norm_cell_path_for_brain_state(row.get("cell_path", "")), "")
+
     records = []
     for _, row in df.iterrows():
         model = str(row.get("model", "model"))
@@ -4958,6 +5356,7 @@ def _plot_model_compare_corr_vs_fr_stats(
         rec = {
             "cell_path": str(row.get("cell_path", "")),
             "state": str(row.get("state", "")),
+            "brain_state": _brain_state_from_row(row),
             "method": method,
             "pearson_r": float(y),
         }
@@ -4984,6 +5383,9 @@ def _plot_model_compare_corr_vs_fr_stats(
             .groupby(["cell_path", "state"], as_index=False, dropna=False)
             .first()
         )
+        calcium_df = calcium_df[
+            ~calcium_df["state"].astype(str).str.lower().str.contains("loo_heldout", na=False)
+        ].copy()
         for calcium_col, method in [
             ("pearson_corr_calcium_vs_true_fr_nolag", "calcium_trace_nolag"),
             ("pearson_corr_calcium_vs_true_fr", "calcium_trace_lag"),
@@ -4997,6 +5399,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                 rec = {
                     "cell_path": str(row.get("cell_path", "")),
                     "state": str(row.get("state", "")),
+                    "brain_state": _brain_state_from_row(row),
                     "method": method,
                     "pearson_r": float(y),
                 }
@@ -5062,6 +5465,48 @@ def _plot_model_compare_corr_vs_fr_stats(
     for idx, method in enumerate(m for m in existing_methods if m not in colors):
         colors[method] = fallback_colors[idx % len(fallback_colors)]
 
+    brain_state_colors = {
+        "anst": "#1f77b4",
+        "awake": "#2ca02c",
+        "motor": "#ff7f0e",
+        "rest": "#9467bd",
+        "unknown": "#777777",
+    }
+
+    def _infer_brain_state_for_corr_plot(row):
+        state_text = str(row.get("state", "")).strip().lower()
+        if re.fullmatch(r"m\d+", state_text):
+            return "motor"
+        if re.fullmatch(r"r\d+", state_text):
+            return "rest"
+        for col_name in ("brain_state", "brainState", "population"):
+            if col_name in row.index:
+                text = str(row.get(col_name, "")).strip().lower()
+                if "motor" in text:
+                    return "motor"
+                if "rest" in text:
+                    return "rest"
+                if "awake" in text:
+                    return "awake"
+                if "anst" in text or "anest" in text or text.endswith("ans"):
+                    return "anst"
+        path_text = str(row.get("cell_path", "")).replace("/", "\\").lower()
+        parts = [p for p in re.split(r"[\\]+", path_text) if p]
+        if any("motor" in p for p in parts):
+            return "motor"
+        if any("awake" in p for p in parts):
+            return "awake"
+        if any(("anst" in p) or ("anest" in p) or p.endswith("-ans") or p == "ans" for p in parts):
+            return "anst"
+        return "unknown"
+
+    plot_df["brain_state_plot"] = plot_df.apply(_infer_brain_state_for_corr_plot, axis=1)
+    color_calcium_lag_by_brain_state = (
+        bool(color_single_calcium_lag_by_brain_state)
+        and len(existing_methods) == 1
+        and str(existing_methods[0]) == "calcium_trace_lag"
+    )
+
     try:
         from scipy import stats as _scipy_stats
     except Exception:
@@ -5097,7 +5542,7 @@ def _plot_model_compare_corr_vs_fr_stats(
         cols=n_cols,
         subplot_titles=[label for _col, label in x_specs],
         horizontal_spacing=0.10,
-        vertical_spacing=0.13,
+        vertical_spacing=0.10,
     )
 
     def _add_fit_line(_fig, x, y, row, col, color, annotation_y=0.04):
@@ -5148,8 +5593,15 @@ def _plot_model_compare_corr_vs_fr_stats(
                 sub.loc[mask, "cell_path"].astype(str)
                 + "<br>state="
                 + sub.loc[mask, "state"].astype(str)
+                + "<br>brain state="
+                + sub.loc[mask, "brain_state_plot"].astype(str)
                 + "<br>method="
                 + display_names.get(str(method), str(method))
+            )
+            marker_color = (
+                sub.loc[mask, "brain_state_plot"].astype(str).map(brain_state_colors).fillna("#777777").tolist()
+                if color_calcium_lag_by_brain_state
+                else colors.get(method, "#777777")
             )
             fig.add_trace(
                 go.Scatter(
@@ -5162,7 +5614,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                     marker=dict(
                         size=7,
                         opacity=(0.42 if str(method).endswith("_nolag") else 0.78),
-                        color=colors.get(method, "#777777"),
+                        color=marker_color,
                         line=dict(color="rgba(0,0,0,0.45)", width=0.5),
                     ),
                     text=hover,
@@ -5177,7 +5629,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                 y[mask],
                 row_idx,
                 col_idx,
-                colors.get(method, "#777777"),
+                "black" if color_calcium_lag_by_brain_state else colors.get(method, "#777777"),
                 annotation_y=0.04 + 0.065 * method_idx,
             )
         fig.update_xaxes(title_text=x_label, row=row_idx, col=col_idx)
@@ -5200,6 +5652,8 @@ def _plot_model_compare_corr_vs_fr_stats(
             pass
     html_root, _html_ext = os.path.splitext(str(save_html))
     svg_root, _svg_ext = os.path.splitext(str(save_svg)) if save_svg is not None else (None, None)
+    subplot_dir = _model_compare_subplot_dir(save_html)
+    subplot_svg_dir = _model_compare_subplot_svg_dir(save_svg)
     for panel_idx, (x_col, x_label) in enumerate(x_specs, start=1):
         panel_fig = go.Figure()
         for method_idx, method in enumerate(existing_methods):
@@ -5213,8 +5667,15 @@ def _plot_model_compare_corr_vs_fr_stats(
                 sub.loc[mask, "cell_path"].astype(str)
                 + "<br>state="
                 + sub.loc[mask, "state"].astype(str)
+                + "<br>brain state="
+                + sub.loc[mask, "brain_state_plot"].astype(str)
                 + "<br>method="
                 + display_names.get(str(method), str(method))
+            )
+            marker_color = (
+                sub.loc[mask, "brain_state_plot"].astype(str).map(brain_state_colors).fillna("#777777").tolist()
+                if color_calcium_lag_by_brain_state
+                else colors.get(method, "#777777")
             )
             panel_fig.add_trace(
                 go.Scatter(
@@ -5226,7 +5687,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                     marker=dict(
                         size=7,
                         opacity=(0.42 if str(method).endswith("_nolag") else 0.78),
-                        color=colors.get(method, "#777777"),
+                        color=marker_color,
                         line=dict(color="rgba(0,0,0,0.45)", width=0.5),
                     ),
                     text=hover,
@@ -5247,7 +5708,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                         mode="lines",
                         name=f"{display_names.get(str(method), str(method))} fit",
                         legendgroup=str(method),
-                        line=dict(color=colors.get(method, "#777777"), width=1.5),
+                        line=dict(color=("black" if color_calcium_lag_by_brain_state else colors.get(method, "#777777")), width=1.5),
                         hoverinfo="skip",
                     )
                 )
@@ -5260,7 +5721,7 @@ def _plot_model_compare_corr_vs_fr_stats(
                     showarrow=False,
                     xanchor="right",
                     yanchor="bottom",
-                    font=dict(size=12, color=colors.get(method, "#777777")),
+                    font=dict(size=12, color=("black" if color_calcium_lag_by_brain_state else colors.get(method, "#777777"))),
                 )
         safe_key = re.sub(r"[^A-Za-z0-9]+", "_", str(x_col)).strip("_").lower()
         panel_fig.update_layout(
@@ -5274,11 +5735,1157 @@ def _plot_model_compare_corr_vs_fr_stats(
         )
         panel_fig.update_xaxes(title_text=x_label)
         panel_fig.update_yaxes(title_text="Pearson r")
-        panel_html = f"{html_root}_subplot{panel_idx:02d}_{safe_key}.html"
+        panel_html = os.path.join(subplot_dir, f"subplot{panel_idx:02d}_{safe_key}.html")
         panel_fig.write_html(panel_html)
-        if svg_root is not None:
+        if subplot_svg_dir is not None:
             try:
-                panel_fig.write_image(f"{svg_root}_subplot{panel_idx:02d}_{safe_key}.svg")
+                panel_fig.write_image(os.path.join(subplot_svg_dir, f"subplot{panel_idx:02d}_{safe_key}.svg"))
+            except Exception:
+                pass
+    return fig
+
+
+def _plot_calcium_corr_combined_event_rates(
+    metrics_df,
+    save_html,
+    save_svg=None,
+    title="Calcium lag-corrected correlation vs event rates",
+):
+    """Plot calcium correlation against single-spike and complex event rates together."""
+    needed = [
+        "pearson_corr_calcium_vs_true_fr",
+        "simple_single_event_rate_hz",
+        "complex_event_rate_hz",
+    ]
+    if metrics_df is None or len(metrics_df) == 0 or not all(col in metrics_df.columns for col in needed):
+        return None
+    df = metrics_df.copy()
+    if "ok" in df.columns:
+        df = df[df["ok"] == True].copy()
+    if len(df) == 0:
+        return None
+    if "cell_path" in df.columns and "state" in df.columns:
+        df = (
+            df.sort_values(["cell_path", "state"])
+            .groupby(["cell_path", "state"], as_index=False, dropna=False)
+            .first()
+        )
+
+    brain_state_colors = {
+        "anst": "#1f77b4",
+        "awake": "#2ca02c",
+        "motor": "#ff7f0e",
+        "rest": "#9467bd",
+    }
+    brain_state_names = {
+        "anst": "anesthetized",
+        "awake": "awake",
+        "motor": "motor",
+        "rest": "rest",
+    }
+
+    def _infer_brain_state_for_plot(row):
+        state_text = str(row.get("state", "")).strip().lower()
+        if re.fullmatch(r"m\d+", state_text):
+            return "motor"
+        if re.fullmatch(r"r\d+", state_text):
+            return "rest"
+        for col_name in ("brain_state", "brainState", "population"):
+            if col_name in row.index:
+                text = str(row.get(col_name, "")).strip().lower()
+                if "motor" in text:
+                    return "motor"
+                if "rest" in text:
+                    return "rest"
+                if "awake" in text:
+                    return "awake"
+                if "anst" in text or "anest" in text or text.endswith("ans"):
+                    return "anst"
+        path_text = str(row.get("cell_path", "")).replace("/", "\\").lower()
+        parts = [p for p in re.split(r"[\\]+", path_text) if p]
+        if any("motor" in p for p in parts):
+            return "motor"
+        if any("awake" in p for p in parts):
+            return "awake"
+        if any(("anst" in p) or ("anest" in p) or p.endswith("-ans") or p == "ans" for p in parts):
+            return "anst"
+        return "unknown"
+
+    df["brain_state_plot"] = df.apply(_infer_brain_state_for_plot, axis=1)
+
+    fig = go.Figure()
+
+    def _add_event_rate_trace(x_col, label, fit_color, marker_symbol, outline_color):
+        sub = df.copy()
+        x = pd.to_numeric(sub[x_col], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(sub["pearson_corr_calcium_vs_true_fr"], errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(mask)) == 0:
+            return False
+        hover = sub.loc[mask, "cell_path"].astype(str) if "cell_path" in sub.columns else pd.Series([""] * int(np.sum(mask)))
+        if "state" in sub.columns:
+            hover = hover + "<br>state=" + sub.loc[mask, "state"].astype(str)
+        hover = hover + "<br>event type=" + str(label)
+        fig.add_trace(
+            go.Scatter(
+                x=x[mask],
+                y=y[mask],
+                mode="markers",
+                name=str(label),
+                legendgroup=str(label),
+                showlegend=True,
+                marker=dict(
+                    size=8,
+                    opacity=0.82,
+                    symbol=marker_symbol,
+                    color=fit_color,
+                    line=dict(color=outline_color, width=0.8),
+                ),
+                text=hover,
+                hovertemplate="%{text}<br>event rate=%{x:.4g} Hz<br>r=%{y:.3f}<extra></extra>",
+            )
+        )
+        if int(np.sum(mask)) >= 3 and float(np.nanstd(x[mask])) > 0:
+            slope, intercept = np.polyfit(x[mask], y[mask], 1)
+            xs = np.linspace(float(np.nanmin(x[mask])), float(np.nanmax(x[mask])), 100)
+            fig.add_trace(
+                go.Scatter(
+                    x=xs,
+                    y=slope * xs + intercept,
+                    mode="lines",
+                    name=f"{label} linear fit",
+                    showlegend=False,
+                    line=dict(color=fit_color, width=2),
+                    hoverinfo="skip",
+                )
+            )
+        return True
+
+    any_trace = False
+    any_trace |= _add_event_rate_trace("simple_single_event_rate_hz", "single-spike event rate", "black", "circle", "black")
+    any_trace |= _add_event_rate_trace("complex_event_rate_hz", "complex event rate", "black", "diamond", "#b00000")
+    if not any_trace:
+        return None
+
+    fig.update_layout(
+        template="simple_white",
+        width=760,
+        height=620,
+        title="",
+        showlegend=True,
+        font=dict(size=15),
+        margin=dict(l=85, r=45, t=45, b=80),
+        legend=dict(
+            title_text="event rate<br><span style='font-size:10px'>circle=single, diamond=complex</span>",
+            x=1.02,
+            y=1.0,
+            xanchor="left",
+            yanchor="top",
+        ),
+    )
+    fig.update_xaxes(title_text="Event rate (Hz)")
+    fig.update_yaxes(title_text="Calcium-voltage Pearson r (lag corrected)")
+    os.makedirs(os.path.dirname(save_html), exist_ok=True)
+    fig.write_html(save_html)
+    if save_svg is not None:
+        try:
+            fig.write_image(save_svg)
+        except Exception:
+            pass
+    return fig
+
+
+def _plot_model_compare_event_rate_isi_relationships(
+    metrics_df,
+    save_html,
+    save_svg=None,
+    title="Event-rate and ISI relationships",
+):
+    needed = {
+        "cell_path",
+        "state",
+        "mean_true_fr_hz",
+        "cv_true_fr",
+        "isi_cv",
+        "complex_event_rate_hz",
+        "simple_burst_event_rate_hz",
+        "simple_single_event_rate_hz",
+        "mean_isi_s",
+        "complex_event_mean_isi_s",
+        "simple_burst_event_mean_isi_s",
+        "complex_event_to_next_spike_mean_isi_s",
+        "simple_burst_event_to_next_spike_mean_isi_s",
+    }
+    if metrics_df is None or len(metrics_df) == 0 or not needed.issubset(set(metrics_df.columns)):
+        return None
+    df = metrics_df.copy()
+    if "ok" in df.columns:
+        df = df[df["ok"] == True].copy()
+    if len(df) == 0:
+        return None
+    df = (
+        df.sort_values(["cell_path", "state"])
+        .groupby(["cell_path", "state"], as_index=False, dropna=False)
+        .first()
+    )
+
+    brain_state_colors = {
+        "anst": "#1f77b4",
+        "awake": "#2ca02c",
+        "motor": "#ff7f0e",
+        "rest": "#9467bd",
+        "unknown": "#777777",
+    }
+
+    def _brain_state(row):
+        state_text = str(row.get("state", "")).strip().lower()
+        if re.fullmatch(r"m\d+", state_text):
+            return "motor"
+        if re.fullmatch(r"r\d+", state_text):
+            return "rest"
+        path_text = str(row.get("cell_path", "")).replace("/", "\\").lower()
+        if "motor" in path_text:
+            return "motor"
+        if "awake" in path_text:
+            return "awake"
+        if "anst" in path_text or "anest" in path_text or "-ans" in path_text:
+            return "anst"
+        return "unknown"
+
+    df["brain_state_plot"] = df.apply(_brain_state, axis=1)
+
+    try:
+        from scipy import stats as _scipy_stats
+    except Exception:
+        _scipy_stats = None
+
+    def _pearson_r_p(x, y):
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(mask)) < 3 or float(np.nanstd(x[mask])) <= 0 or float(np.nanstd(y[mask])) <= 0:
+            return np.nan, np.nan
+        if _scipy_stats is not None:
+            res = _scipy_stats.pearsonr(x[mask], y[mask])
+            if hasattr(res, "statistic"):
+                return float(res.statistic), float(res.pvalue)
+            return float(res[0]), float(res[1])
+        return float(np.corrcoef(x[mask], y[mask])[0, 1]), np.nan
+
+    def _format_r_p(r_value, p_value):
+        r_text = "r=NA" if not np.isfinite(r_value) else f"r={r_value:.2f}"
+        return f"{r_text}<br>{_format_p_value_text(p_value)}"
+
+    scatter_specs = [
+        ("complex_vs_simple_burst_rate", "simple_burst_event_rate_hz", "complex_event_rate_hz", "Simple burst event rate (Hz)", "Complex event rate (Hz)"),
+        ("complex_vs_single_spike_rate", "simple_single_event_rate_hz", "complex_event_rate_hz", "Single-spike event rate (Hz)", "Complex event rate (Hz)"),
+        ("single_spike_vs_simple_burst_rate", "simple_burst_event_rate_hz", "simple_single_event_rate_hz", "Simple burst event rate (Hz)", "Single-spike event rate (Hz)"),
+        ("complex_rate_vs_mean_fr", "mean_true_fr_hz", "complex_event_rate_hz", "Mean FR (Hz)", "Complex event rate (Hz)"),
+        ("simple_burst_rate_vs_mean_fr", "mean_true_fr_hz", "simple_burst_event_rate_hz", "Mean FR (Hz)", "Simple burst event rate (Hz)"),
+        ("single_spike_rate_vs_mean_fr", "mean_true_fr_hz", "simple_single_event_rate_hz", "Mean FR (Hz)", "Single-spike event rate (Hz)"),
+        ("cv_fr_vs_mean_fr", "mean_true_fr_hz", "cv_true_fr", "Mean FR (Hz)", "FR CV"),
+        ("mean_fr_vs_isi_cv", "isi_cv", "mean_true_fr_hz", "ISI CV", "Mean FR (Hz)"),
+        ("complex_rate_vs_isi_cv", "isi_cv", "complex_event_rate_hz", "ISI CV", "Complex event rate (Hz)"),
+    ]
+
+    def _add_scatter_panel(figure, spec, row=None, col=None, showlegend=False):
+        key, x_col, y_col, x_label, y_label = spec
+        x = pd.to_numeric(df[x_col], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(df[y_col], errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(mask)) > 0:
+            trace = go.Scatter(
+                x=x[mask],
+                y=y[mask],
+                mode="markers",
+                name="cells",
+                legendgroup="cells",
+                showlegend=showlegend,
+                marker=dict(size=7, opacity=0.80, color="#333333", line=dict(color="rgba(0,0,0,0.45)", width=0.5)),
+                text=df.loc[mask, "cell_path"].astype(str) + "<br>state=" + df.loc[mask, "state"].astype(str),
+                hovertemplate="%{text}<br>x=%{x:.4g}<br>y=%{y:.4g}<extra></extra>",
+            )
+            if row is None:
+                figure.add_trace(trace)
+            else:
+                figure.add_trace(trace, row=row, col=col)
+        if int(np.sum(mask)) >= 3 and float(np.nanstd(x[mask])) > 0:
+            slope, intercept = np.polyfit(x[mask], y[mask], 1)
+            xs = np.linspace(float(np.nanmin(x[mask])), float(np.nanmax(x[mask])), 100)
+            line = go.Scatter(
+                x=xs,
+                y=slope * xs + intercept,
+                mode="lines",
+                showlegend=False,
+                line=dict(color="black", width=1.8),
+                hoverinfo="skip",
+            )
+            r_value, p_value = _pearson_r_p(x[mask], y[mask])
+            if row is None:
+                figure.add_trace(line)
+                xref, yref = "paper", "paper"
+            else:
+                figure.add_trace(line, row=row, col=col)
+                axis_idx = (row - 1) * 3 + col
+                xref = f"x{'' if axis_idx == 1 else axis_idx} domain"
+                yref = f"y{'' if axis_idx == 1 else axis_idx} domain"
+            figure.add_annotation(
+                x=0.98,
+                y=0.04,
+                xref=xref,
+                yref=yref,
+                text=_format_r_p(r_value, p_value),
+                showarrow=False,
+                xanchor="right",
+                yanchor="bottom",
+                font=dict(size=11, color="black"),
+            )
+        if row is not None:
+            figure.update_xaxes(title_text=x_label, row=row, col=col)
+            figure.update_yaxes(title_text=y_label, row=row, col=col)
+
+    def _paired_isi_test(complex_col, burst_col, comparison):
+        complex_vals = pd.to_numeric(df[complex_col], errors="coerce")
+        burst_vals = pd.to_numeric(df[burst_col], errors="coerce")
+        ok = np.isfinite(complex_vals) & np.isfinite(burst_vals)
+        out = {
+            "comparison": str(comparison),
+            "complex_column": str(complex_col),
+            "simple_burst_column": str(burst_col),
+            "test": "paired Wilcoxon signed-rank, two-sided",
+            "n_pairs": int(np.sum(ok)),
+            "mean_complex_ms": float(1000.0 * np.nanmean(complex_vals[np.isfinite(complex_vals)]))
+            if np.any(np.isfinite(complex_vals))
+            else np.nan,
+            "mean_simple_burst_ms": float(1000.0 * np.nanmean(burst_vals[np.isfinite(burst_vals)]))
+            if np.any(np.isfinite(burst_vals))
+            else np.nan,
+            "mean_complex_minus_simple_burst_ms": np.nan,
+            "wilcoxon_statistic": np.nan,
+            "p_value": np.nan,
+            "status": "not_run",
+        }
+        if int(np.sum(ok)) > 0:
+            diff = complex_vals[ok].to_numpy(dtype=float) - burst_vals[ok].to_numpy(dtype=float)
+            out["mean_complex_minus_simple_burst_ms"] = float(1000.0 * np.nanmean(diff))
+        if int(np.sum(ok)) < 3:
+            out["status"] = "insufficient_pairs"
+            return out
+        diff = complex_vals[ok].to_numpy(dtype=float) - burst_vals[ok].to_numpy(dtype=float)
+        if not np.any(np.abs(diff) > 1e-12):
+            out["wilcoxon_statistic"] = 0.0
+            out["p_value"] = 1.0
+            out["status"] = "ok_all_differences_zero"
+            return out
+        try:
+            from scipy import stats as _scipy_stats
+
+            res = _scipy_stats.wilcoxon(
+                complex_vals[ok].to_numpy(dtype=float),
+                burst_vals[ok].to_numpy(dtype=float),
+                alternative="two-sided",
+                zero_method="wilcox",
+            )
+            out["wilcoxon_statistic"] = float(getattr(res, "statistic", res[0]))
+            out["p_value"] = float(getattr(res, "pvalue", res[1]))
+            out["status"] = "ok"
+        except Exception as exc:
+            out["status"] = f"failed:{type(exc).__name__}:{exc}"
+        return out
+
+    mean_isi_test = _paired_isi_test(
+        "complex_event_mean_isi_s",
+        "simple_burst_event_mean_isi_s",
+        "within_event_mean_isi_complex_vs_simple_burst",
+    )
+    next_spike_isi_test = _paired_isi_test(
+        "complex_event_to_next_spike_mean_isi_s",
+        "simple_burst_event_to_next_spike_mean_isi_s",
+        "event_to_next_spike_mean_isi_complex_vs_simple_burst",
+    )
+
+    def _add_isi_violin(figure, complex_col, burst_col, test_result, row=None, col=None):
+        categories = [
+            ("Complex", complex_col, "#d62728"),
+            ("Simple burst", burst_col, "#7f7f7f"),
+        ]
+        for label, value_col, color in categories:
+            vals = 1000.0 * pd.to_numeric(df[value_col], errors="coerce").to_numpy(dtype=float)
+            vals = vals[np.isfinite(vals)]
+            if vals.size == 0:
+                continue
+            trace = go.Violin(
+                x=[label] * int(vals.size),
+                y=vals,
+                name=label,
+                showlegend=False,
+                points=False,
+                jitter=0.45,
+                width=0.58,
+                box_visible=True,
+                meanline_visible=True,
+                line=dict(color=color),
+                fillcolor=color,
+                opacity=0.35,
+            )
+            if row is None:
+                figure.add_trace(trace)
+            else:
+                figure.add_trace(trace, row=row, col=col)
+            dot_trace = go.Scatter(
+                x=[label] * int(vals.size),
+                y=vals,
+                mode="markers",
+                marker=dict(symbol="circle", size=7, opacity=0.82, color="black", line=dict(color="black", width=0.5)),
+                showlegend=False,
+                hovertemplate=f"{label}<br>mean ISI=%{{y:.4g}} ms<extra></extra>",
+            )
+            if row is None:
+                figure.add_trace(dot_trace)
+            else:
+                figure.add_trace(dot_trace, row=row, col=col)
+            mean_val = float(np.nanmean(vals))
+            mean_trace = go.Scatter(
+                x=[label],
+                y=[mean_val],
+                mode="markers",
+                marker=dict(symbol="line-ew", size=44, color=color, line=dict(color="black", width=2.2)),
+                showlegend=False,
+                hovertemplate=f"{label}<br>mean=%{{y:.4g}} ms<extra></extra>",
+            )
+            if row is None:
+                figure.add_trace(mean_trace)
+            else:
+                figure.add_trace(mean_trace, row=row, col=col)
+        p_text = _format_p_value_text(test_result.get("p_value", np.nan))
+        sig_text = f"paired Wilcoxon<br>{p_text}, n={int(test_result.get('n_pairs', 0))}"
+        if row is None:
+            figure.add_annotation(
+                x=0.98,
+                y=0.98,
+                xref="paper",
+                yref="paper",
+                text=sig_text,
+                showarrow=False,
+                xanchor="right",
+                yanchor="top",
+                font=dict(size=12, color="black"),
+            )
+        else:
+            axis_idx = (row - 1) * 3 + col
+            figure.add_annotation(
+                x=0.98,
+                y=0.98,
+                xref=f"x{'' if axis_idx == 1 else axis_idx} domain",
+                yref=f"y{'' if axis_idx == 1 else axis_idx} domain",
+                text=sig_text,
+                showarrow=False,
+                xanchor="right",
+                yanchor="top",
+                font=dict(size=11, color="black"),
+            )
+        if row is not None:
+            figure.update_xaxes(title_text="ISI category", row=row, col=col)
+            figure.update_yaxes(title_text="Mean ISI (ms)", row=row, col=col)
+
+    fig = make_subplots(
+        rows=4,
+        cols=3,
+        subplot_titles=[
+            "Complex rate vs simple burst rate",
+            "Complex rate vs single-spike rate",
+            "Single-spike rate vs simple burst rate",
+            "Complex rate vs mean FR",
+            "Simple burst rate vs mean FR",
+            "Single-spike rate vs mean FR",
+            "Mean ISI by event class",
+            "FR CV vs mean FR",
+            "ISI CV vs mean FR",
+            "Event-to-next-spike ISI",
+            "Complex rate vs ISI CV",
+            "",
+        ],
+        horizontal_spacing=0.10,
+        vertical_spacing=0.13,
+    )
+    for idx, spec in enumerate(scatter_specs[:6]):
+        _add_scatter_panel(fig, spec, row=(idx // 3) + 1, col=(idx % 3) + 1, showlegend=(idx == 0))
+    _add_isi_violin(fig, "complex_event_mean_isi_s", "simple_burst_event_mean_isi_s", mean_isi_test, row=3, col=1)
+    _add_scatter_panel(fig, scatter_specs[6], row=3, col=2)
+    _add_scatter_panel(fig, scatter_specs[7], row=3, col=3)
+    _add_isi_violin(
+        fig,
+        "complex_event_to_next_spike_mean_isi_s",
+        "simple_burst_event_to_next_spike_mean_isi_s",
+        next_spike_isi_test,
+        row=4,
+        col=1,
+    )
+    _add_scatter_panel(fig, scatter_specs[8], row=4, col=2)
+    fig.update_layout(
+        template="simple_white",
+        width=1350,
+        height=1500,
+        title=title,
+        font=dict(size=15),
+        margin=dict(l=85, r=45, t=115, b=80),
+    )
+    os.makedirs(os.path.dirname(save_html), exist_ok=True)
+    html_root, _html_ext = os.path.splitext(str(save_html))
+    _safe_to_csv(
+        pd.DataFrame([mean_isi_test, next_spike_isi_test]),
+        f"{html_root}_subplot07_mean_isi_violin_significance.csv",
+        index=False,
+    )
+    fig.write_html(save_html)
+    if save_svg is not None:
+        try:
+            fig.write_image(save_svg)
+        except Exception:
+            pass
+
+    subplot_dir = _model_compare_subplot_dir(save_html)
+    subplot_svg_dir = _model_compare_subplot_svg_dir(save_svg)
+    panel_specs = (
+        scatter_specs[:6]
+        + [("mean_isi_violin", None, None, "ISI category", "Mean ISI (ms)")]
+        + [scatter_specs[6], scatter_specs[7]]
+        + [("event_to_next_spike_mean_isi_violin", None, None, "ISI category", "Mean ISI to next spike (ms)")]
+        + [scatter_specs[8]]
+    )
+    for panel_idx, spec in enumerate(panel_specs, start=1):
+        panel_fig = go.Figure()
+        if spec[0] == "mean_isi_violin":
+            _add_isi_violin(panel_fig, "complex_event_mean_isi_s", "simple_burst_event_mean_isi_s", mean_isi_test)
+        elif spec[0] == "event_to_next_spike_mean_isi_violin":
+            _add_isi_violin(
+                panel_fig,
+                "complex_event_to_next_spike_mean_isi_s",
+                "simple_burst_event_to_next_spike_mean_isi_s",
+                next_spike_isi_test,
+            )
+        else:
+            _add_scatter_panel(panel_fig, spec)
+        x_label = spec[3]
+        y_label = spec[4]
+        panel_fig.update_layout(
+            template="simple_white",
+            width=760,
+            height=620,
+            title="",
+            font=dict(size=15),
+            margin=dict(l=85, r=45, t=105, b=80),
+            showlegend=False,
+        )
+        panel_fig.update_xaxes(title_text=x_label)
+        panel_fig.update_yaxes(title_text=y_label)
+        panel_fig.write_html(os.path.join(subplot_dir, f"subplot{panel_idx:02d}_{spec[0]}.html"))
+        if panel_idx == 9 and spec[0] == "mean_fr_vs_isi_cv":
+            panel_fig.write_html(os.path.join(subplot_dir, "subplot09_isi_cv_vs_mean_fr.html"))
+        if subplot_svg_dir is not None:
+            try:
+                panel_fig.write_image(os.path.join(subplot_svg_dir, f"subplot{panel_idx:02d}_{spec[0]}.svg"))
+                if panel_idx == 9 and spec[0] == "mean_fr_vs_isi_cv":
+                    panel_fig.write_image(os.path.join(subplot_svg_dir, "subplot09_isi_cv_vs_mean_fr.svg"))
+            except Exception:
+                pass
+    return fig
+
+
+def _plot_model_compare_noise_isi_diagnostics(
+    metrics_df,
+    save_html,
+    save_svg=None,
+    title="Calcium noise and ISI diagnostics",
+):
+    """Save noise/ISI diagnostic panels for calcium and CASCADE correlations."""
+    if metrics_df is None or len(metrics_df) == 0:
+        return None
+    df = metrics_df.copy()
+    if "ok" in df.columns:
+        df = df[df["ok"] == True].copy()
+    needed = {
+        "cell_path",
+        "state",
+        "calcium_noise_v_percent_hz_neg_half",
+        "isi_cv",
+        "mean_true_fr_hz",
+        "median_true_fr_hz",
+        "std_true_fr_hz",
+        "complex_event_rate_hz",
+        "simple_single_event_rate_hz",
+        "pearson_corr_true_vs_pred",
+        "pearson_corr_calcium_vs_true_fr",
+    }
+    if len(df) == 0 or not needed.issubset(set(df.columns)):
+        return None
+
+    def _first_finite_value(rows, col):
+        if col not in rows.columns:
+            return np.nan
+        vals = pd.to_numeric(rows[col], errors="coerce").to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+        return float(vals[0]) if vals.size > 0 else np.nan
+
+    def _canonical_cell_key(value):
+        text = str(value or "").strip().lower().replace("/", "\\")
+        parts = [p for p in re.split(r"[\\|]+", text) if p]
+        rugc_idx = next((idx for idx, part in enumerate(parts) if re.match(r"^rugc\d+$", part)), None)
+        fov = next((part for part in parts if re.match(r"^fov\d+$", part)), None)
+        cell = next((part for part in parts if re.match(r"^cell\d+$", part)), None)
+        if rugc_idx is not None and fov is not None and cell is not None:
+            side = None
+            for part in parts[rugc_idx + 1 :]:
+                if part in {"l", "r"}:
+                    side = part
+                    break
+            rugc = parts[rugc_idx]
+            return f"{rugc}\\{side}|{fov}|{cell}" if side is not None else f"{rugc}|{fov}|{cell}"
+        return text
+
+    state_rows = []
+    for (cell_path, state), group in df.groupby(["cell_path", "state"], dropna=False):
+        first = group.iloc[0].to_dict()
+        first["cell_path"] = cell_path
+        first["state"] = state
+        for col in [
+            "calcium_noise_v_percent_hz_neg_half",
+            "isi_cv",
+            "mean_true_fr_hz",
+            "median_true_fr_hz",
+            "std_true_fr_hz",
+            "complex_event_rate_hz",
+            "simple_single_event_rate_hz",
+            "pearson_corr_calcium_vs_true_fr",
+        ]:
+            first[col] = _first_finite_value(group, col)
+        state_rows.append(first)
+    state_df = pd.DataFrame(state_rows)
+    state_metric_lookup = {}
+    def _metric_score(metrics):
+        return int(sum(np.isfinite(pd.to_numeric(value, errors="coerce")) for value in metrics.values()))
+
+    for _, row in state_df.iterrows():
+        metrics = {
+            "noise_v": pd.to_numeric(row.get("calcium_noise_v_percent_hz_neg_half", np.nan), errors="coerce"),
+            "isi_cv": pd.to_numeric(row.get("isi_cv", np.nan), errors="coerce"),
+            "mean_fr": pd.to_numeric(row.get("mean_true_fr_hz", np.nan), errors="coerce"),
+            "median_fr": pd.to_numeric(row.get("median_true_fr_hz", np.nan), errors="coerce"),
+        }
+        cell_path = str(row.get("cell_path", ""))
+        cell_name = str(row.get("cell_name", ""))
+        state = str(row.get("state", ""))
+        for key in {
+            (cell_path, state),
+            (cell_name, state),
+            (_canonical_cell_key(cell_path), state),
+            (_canonical_cell_key(cell_name), state),
+            (_canonical_cell_key(cell_path), ""),
+            (_canonical_cell_key(cell_name), ""),
+        }:
+            if key not in state_metric_lookup or _metric_score(metrics) > _metric_score(state_metric_lookup[key]):
+                state_metric_lookup[key] = metrics
+
+    records = []
+    for _, row in state_df.iterrows():
+        y = pd.to_numeric(row.get("pearson_corr_calcium_vs_true_fr", np.nan), errors="coerce")
+        if np.isfinite(y):
+            records.append(
+                {
+                    "cell_path": str(row.get("cell_path", "")),
+                    "state": str(row.get("state", "")),
+                    "method": "calcium_trace_lag",
+                    "pearson_r": float(y),
+                    "noise_v": pd.to_numeric(row.get("calcium_noise_v_percent_hz_neg_half", np.nan), errors="coerce"),
+                    "isi_cv": pd.to_numeric(row.get("isi_cv", np.nan), errors="coerce"),
+                    "mean_fr": pd.to_numeric(row.get("mean_true_fr_hz", np.nan), errors="coerce"),
+                    "median_fr": pd.to_numeric(row.get("median_true_fr_hz", np.nan), errors="coerce"),
+                }
+            )
+
+    for _, row in df.iterrows():
+        model = str(row.get("model", "")).strip().lower()
+        if not model.startswith("cascade"):
+            continue
+        y = pd.to_numeric(row.get("pearson_corr_true_vs_pred", np.nan), errors="coerce")
+        if not np.isfinite(y):
+            continue
+        cell_path = str(row.get("cell_path", ""))
+        cell_name = str(row.get("cell_name", ""))
+        state = str(row.get("state", ""))
+        state_metrics = {}
+        for key in [
+            (cell_path, state),
+            (cell_name, state),
+            (_canonical_cell_key(cell_path), state),
+            (_canonical_cell_key(cell_name), state),
+            (_canonical_cell_key(cell_path), ""),
+            (_canonical_cell_key(cell_name), ""),
+        ]:
+            state_metrics = state_metric_lookup.get(key, {})
+            if state_metrics and _metric_score(state_metrics) > 0:
+                break
+        mode = str(row.get("calibration_mode", "")).strip().lower()
+        method = f"{row.get('model', 'cascade')}_{mode}" if mode and mode != "nan" else str(row.get("model", "cascade"))
+        records.append(
+            {
+                "cell_path": cell_path,
+                "state": state,
+                "method": method,
+                "pearson_r": float(y),
+                "noise_v": state_metrics.get(
+                    "noise_v",
+                    pd.to_numeric(row.get("calcium_noise_v_percent_hz_neg_half", np.nan), errors="coerce"),
+                ),
+                "isi_cv": state_metrics.get("isi_cv", pd.to_numeric(row.get("isi_cv", np.nan), errors="coerce")),
+                "mean_fr": state_metrics.get(
+                    "mean_fr",
+                    pd.to_numeric(row.get("mean_true_fr_hz", np.nan), errors="coerce"),
+                ),
+                "median_fr": state_metrics.get(
+                    "median_fr",
+                    pd.to_numeric(row.get("median_true_fr_hz", np.nan), errors="coerce"),
+                ),
+            }
+        )
+
+    plot_df = pd.DataFrame(records)
+    if len(plot_df) == 0:
+        return None
+
+    colors = {
+        "calcium_trace_lag": "#444444",
+        "cascade_unscaled": "#F58518",
+        "cascade_scaled": "#C66A11",
+    }
+    fallback_colors = ["#54A24B", "#B279A2", "#E45756", "#72B7B2", "#9D755D"]
+    methods = ["calcium_trace_lag", "cascade_unscaled", "cascade_scaled"]
+    methods += [m for m in sorted(set(plot_df["method"].astype(str))) if m not in methods]
+    methods = [m for m in methods if m in set(plot_df["method"].astype(str))]
+    for idx, method in enumerate(m for m in methods if m not in colors):
+        colors[method] = fallback_colors[idx % len(fallback_colors)]
+    display_names = {
+        "calcium_trace_lag": "calcium lag corrected",
+        "cascade_unscaled": "pre-trained cascade",
+        "cascade_scaled": "pre-trained cascade",
+    }
+
+    try:
+        from scipy import stats as _scipy_stats
+    except Exception:
+        _scipy_stats = None
+
+    def _pearson_r_p(x, y):
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(mask)) < 3 or float(np.nanstd(x[mask])) <= 0 or float(np.nanstd(y[mask])) <= 0:
+            return np.nan, np.nan
+        if _scipy_stats is not None:
+            res = _scipy_stats.pearsonr(x[mask], y[mask])
+            if hasattr(res, "statistic"):
+                return float(res.statistic), float(res.pvalue)
+            return float(res[0]), float(res[1])
+        return float(np.corrcoef(x[mask], y[mask])[0, 1]), np.nan
+
+    def _format_r_p(r_value, p_value):
+        r_text = "r=NA" if not np.isfinite(r_value) else f"r={r_value:.2f}"
+        if not np.isfinite(p_value):
+            p_text = "p=NA"
+        elif p_value < 1e-4:
+            p_text = f"p={p_value:.1e}"
+        else:
+            p_text = f"p={p_value:.3f}"
+        return f"{r_text}<br>{p_text}"
+
+    def _saturating_exp(x, y_max, y0, tau):
+        return y_max - (y_max - y0) * np.exp(-np.asarray(x, dtype=float) / float(tau))
+
+    def _add_saturating_exp_fit(figure, sub, x_col, row=None, col=None, color="#006BA4", dash="dash"):
+        if _scipy_stats is None:
+            pass
+        try:
+            from scipy.optimize import curve_fit
+        except Exception:
+            return
+        x = pd.to_numeric(sub[x_col], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(sub["pearson_r"], errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y) & (x >= 0)
+        if int(np.sum(mask)) < 5 or float(np.nanstd(x[mask])) <= 0:
+            return
+        x_fit = x[mask]
+        y_fit = y[mask]
+        order = np.argsort(x_fit)
+        x_fit = x_fit[order]
+        y_fit = y_fit[order]
+        x_span = max(float(np.nanmax(x_fit) - np.nanmin(x_fit)), 1e-6)
+        y_min = float(np.nanmin(y_fit))
+        y_max = float(np.nanmax(y_fit))
+        try:
+            popt, _pcov = curve_fit(
+                _saturating_exp,
+                x_fit,
+                y_fit,
+                p0=[y_max, y_min, max(x_span / 2.0, 1e-3)],
+                bounds=([-1.0, -1.0, 1e-6], [1.0, 1.0, max(100.0, x_span * 20.0)]),
+                maxfev=20000,
+            )
+        except Exception:
+            return
+        xs = np.linspace(float(np.nanmin(x_fit)), float(np.nanmax(x_fit)), 200)
+        ys = _saturating_exp(xs, *popt)
+        line = go.Scatter(
+            x=xs,
+            y=ys,
+            mode="lines",
+            showlegend=False,
+            line=dict(color=color, width=2.0, dash=dash),
+            hovertemplate=(
+                "saturating fit<br>"
+                "ymax=%{customdata[0]:.3g}<br>y0=%{customdata[1]:.3g}<br>tau=%{customdata[2]:.3g}<extra></extra>"
+            ),
+            customdata=np.tile(np.asarray(popt, dtype=float), (xs.size, 1)),
+        )
+        if row is None or col is None:
+            figure.add_trace(line)
+            xref, yref = "paper", "paper"
+        else:
+            figure.add_trace(line, row=row, col=col)
+            axis_idx = (row - 1) * 2 + col
+            xref = f"x{'' if axis_idx == 1 else axis_idx} domain"
+            yref = f"y{'' if axis_idx == 1 else axis_idx} domain"
+        figure.add_annotation(
+            x=0.98,
+            y=0.24,
+            xref=xref,
+            yref=yref,
+            text=f"sat fit<br>ymax={popt[0]:.2f}<br>tau={popt[2]:.2f}",
+            showarrow=False,
+            xanchor="right",
+            yanchor="bottom",
+            font=dict(size=11, color=color),
+        )
+
+    def _add_scatter_with_fit(figure, sub, x_col, row=None, col=None, showlegend=True):
+        for method_idx, method in enumerate(methods):
+            dd = sub[sub["method"].astype(str) == str(method)].copy()
+            x = pd.to_numeric(dd[x_col], errors="coerce").to_numpy(dtype=float)
+            y = pd.to_numeric(dd["pearson_r"], errors="coerce").to_numpy(dtype=float)
+            mask = np.isfinite(x) & np.isfinite(y)
+            if int(np.sum(mask)) == 0:
+                continue
+            hover = (
+                dd.loc[mask, "cell_path"].astype(str)
+                + "<br>state="
+                + dd.loc[mask, "state"].astype(str)
+                + "<br>method="
+                + display_names.get(str(method), str(method))
+            )
+            scatter = go.Scatter(
+                x=x[mask],
+                y=y[mask],
+                mode="markers",
+                name=display_names.get(str(method), str(method)),
+                legendgroup=str(method),
+                showlegend=showlegend,
+                marker=dict(
+                    size=7,
+                    opacity=0.78,
+                    color=colors.get(method, "#777777"),
+                    line=dict(color="rgba(0,0,0,0.45)", width=0.5),
+                ),
+                text=hover,
+                hovertemplate="%{text}<br>x=%{x:.4g}<br>r=%{y:.3f}<extra></extra>",
+            )
+            if row is None or col is None:
+                figure.add_trace(scatter)
+            else:
+                figure.add_trace(scatter, row=row, col=col)
+            if int(np.sum(mask)) >= 3 and float(np.nanstd(x[mask])) > 0:
+                slope, intercept = np.polyfit(x[mask], y[mask], 1)
+                xs = np.linspace(float(np.nanmin(x[mask])), float(np.nanmax(x[mask])), 100)
+                line = go.Scatter(
+                    x=xs,
+                    y=slope * xs + intercept,
+                    mode="lines",
+                    name=f"{display_names.get(str(method), str(method))} fit",
+                    legendgroup=str(method),
+                    showlegend=False,
+                    line=dict(color=colors.get(method, "#777777"), width=1.5),
+                    hoverinfo="skip",
+                )
+                if row is None or col is None:
+                    figure.add_trace(line)
+                    xref = "paper"
+                    yref = "paper"
+                else:
+                    figure.add_trace(line, row=row, col=col)
+                    axis_idx = (row - 1) * 2 + col
+                    xref = f"x{'' if axis_idx == 1 else axis_idx} domain"
+                    yref = f"y{'' if axis_idx == 1 else axis_idx} domain"
+                r_value, p_value = _pearson_r_p(x[mask], y[mask])
+                figure.add_annotation(
+                    x=0.98,
+                    y=0.04 + 0.07 * method_idx,
+                    xref=xref,
+                    yref=yref,
+                    text=_format_r_p(r_value, p_value),
+                    showarrow=False,
+                    xanchor="right",
+                    yanchor="bottom",
+                    font=dict(size=11, color=colors.get(method, "#777777")),
+                )
+
+    def _add_state_scatter_with_fit(figure, x_col, y_col, row=None, col=None, color="#222222"):
+        x = pd.to_numeric(state_df.get(x_col, np.nan), errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(state_df.get(y_col, np.nan), errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(mask)) == 0:
+            return
+        hover = (
+            state_df.loc[mask, "cell_path"].astype(str)
+            + "<br>state="
+            + state_df.loc[mask, "state"].astype(str)
+        )
+        scatter = go.Scatter(
+            x=x[mask],
+            y=y[mask],
+            mode="markers",
+            showlegend=False,
+            marker=dict(size=7, opacity=0.78, color=color, line=dict(color="rgba(0,0,0,0.45)", width=0.5)),
+            text=hover,
+            hovertemplate="%{text}<br>x=%{x:.4g}<br>y=%{y:.4g}<extra></extra>",
+        )
+        if row is None or col is None:
+            figure.add_trace(scatter)
+        else:
+            figure.add_trace(scatter, row=row, col=col)
+        if int(np.sum(mask)) >= 3 and float(np.nanstd(x[mask])) > 0:
+            slope, intercept = np.polyfit(x[mask], y[mask], 1)
+            xs = np.linspace(float(np.nanmin(x[mask])), float(np.nanmax(x[mask])), 100)
+            line = go.Scatter(
+                x=xs,
+                y=slope * xs + intercept,
+                mode="lines",
+                showlegend=False,
+                line=dict(color=color, width=1.5),
+                hoverinfo="skip",
+            )
+            if row is None or col is None:
+                figure.add_trace(line)
+                xref = "paper"
+                yref = "paper"
+            else:
+                figure.add_trace(line, row=row, col=col)
+                axis_idx = (row - 1) * 2 + col
+                xref = f"x{'' if axis_idx == 1 else axis_idx} domain"
+                yref = f"y{'' if axis_idx == 1 else axis_idx} domain"
+            r_value, p_value = _pearson_r_p(x[mask], y[mask])
+            figure.add_annotation(
+                x=0.98,
+                y=0.04,
+                xref=xref,
+                yref=yref,
+                text=_format_r_p(r_value, p_value),
+                showarrow=False,
+                xanchor="right",
+                yanchor="bottom",
+                font=dict(size=11, color=color),
+            )
+
+    fig = make_subplots(
+        rows=5,
+        cols=2,
+        subplot_titles=[
+            "Calcium noise ν",
+            "Correlation vs calcium noise ν",
+            "Calcium correlation vs ISI CV",
+            "CASCADE correlation vs mean FR",
+            "Calcium correlation vs median FR",
+            "Complex event rate vs FR STD",
+            "Complex event rate vs single-spike event rate",
+            "FR STD vs mean FR",
+            "Single-spike event rate vs complex event rate",
+            "",
+        ],
+        horizontal_spacing=0.12,
+        vertical_spacing=0.13,
+    )
+
+    noise_vals = pd.to_numeric(state_df["calcium_noise_v_percent_hz_neg_half"], errors="coerce").to_numpy(dtype=float)
+    noise_vals = noise_vals[np.isfinite(noise_vals)]
+    if noise_vals.size > 0:
+        fig.add_trace(
+            go.Histogram(
+                x=noise_vals,
+                nbinsx=30,
+                marker=dict(color="#4C78A8", line=dict(color="white", width=0.5)),
+                name="calcium noise ν",
+                showlegend=False,
+                hovertemplate="ν=%{x:.4g}<br>count=%{y}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+    _add_scatter_with_fit(fig, plot_df[plot_df["method"].astype(str).isin(methods)], "noise_v", row=1, col=2)
+    _add_scatter_with_fit(fig, plot_df[plot_df["method"].astype(str) == "calcium_trace_lag"], "isi_cv", row=2, col=1)
+    _add_saturating_exp_fit(fig, plot_df[plot_df["method"].astype(str) == "calcium_trace_lag"], "isi_cv", row=2, col=1)
+    _add_scatter_with_fit(fig, plot_df[plot_df["method"].astype(str).str.startswith("cascade")], "mean_fr", row=2, col=2)
+    _add_scatter_with_fit(fig, plot_df[plot_df["method"].astype(str) == "calcium_trace_lag"], "median_fr", row=3, col=1)
+    _add_state_scatter_with_fit(fig, "std_true_fr_hz", "complex_event_rate_hz", row=3, col=2)
+    _add_state_scatter_with_fit(fig, "simple_single_event_rate_hz", "complex_event_rate_hz", row=4, col=1)
+    _add_state_scatter_with_fit(fig, "mean_true_fr_hz", "std_true_fr_hz", row=4, col=2)
+    _add_state_scatter_with_fit(fig, "complex_event_rate_hz", "simple_single_event_rate_hz", row=5, col=1)
+
+    fig.update_xaxes(title_text="ν (% dF/F Hz^-1/2)", row=1, col=1)
+    fig.update_yaxes(title_text="Count", row=1, col=1)
+    fig.update_xaxes(title_text="ν (% dF/F Hz^-1/2)", row=1, col=2)
+    fig.update_yaxes(title_text="Pearson r", row=1, col=2)
+    fig.update_xaxes(title_text="ISI CV", row=2, col=1)
+    fig.update_yaxes(title_text="Pearson r", row=2, col=1)
+    fig.update_xaxes(title_text="Mean FR (Hz)", row=2, col=2)
+    fig.update_yaxes(title_text="Pearson r", row=2, col=2)
+    fig.update_xaxes(title_text="Median FR (Hz)", row=3, col=1)
+    fig.update_yaxes(title_text="Pearson r", row=3, col=1)
+    fig.update_xaxes(title_text="FR STD (Hz)", row=3, col=2)
+    fig.update_yaxes(title_text="Complex event rate (Hz)", row=3, col=2)
+    fig.update_xaxes(title_text="Single-spike event rate (Hz)", row=4, col=1)
+    fig.update_yaxes(title_text="Complex event rate (Hz)", row=4, col=1)
+    fig.update_xaxes(title_text="Mean FR (Hz)", row=4, col=2)
+    fig.update_yaxes(title_text="FR STD (Hz)", row=4, col=2)
+    fig.update_xaxes(title_text="Complex event rate (Hz)", row=5, col=1)
+    fig.update_yaxes(title_text="Single-spike event rate (Hz)", row=5, col=1)
+    fig.update_layout(
+        template="simple_white",
+        width=1250,
+        height=1450,
+        title=title,
+        font=dict(size=15),
+        margin=dict(l=85, r=45, t=115, b=80),
+    )
+
+    os.makedirs(os.path.dirname(save_html), exist_ok=True)
+    fig.write_html(save_html)
+    if save_svg is not None:
+        try:
+            fig.write_image(save_svg)
+        except Exception:
+            pass
+
+    html_root, _html_ext = os.path.splitext(str(save_html))
+    svg_root, _svg_ext = os.path.splitext(str(save_svg)) if save_svg is not None else (None, None)
+    subplot_dir = _model_compare_subplot_dir(save_html)
+    subplot_svg_dir = _model_compare_subplot_svg_dir(save_svg)
+    panel_specs = [
+        ("calcium_noise_histogram", "ν (% dF/F Hz^-1/2)", "Count", None, None),
+        ("correlation_vs_calcium_noise", "ν (% dF/F Hz^-1/2)", "Pearson r", plot_df, "noise_v"),
+        (
+            "calcium_correlation_vs_isi_cv",
+            "ISI CV",
+            "Pearson r",
+            plot_df[plot_df["method"].astype(str) == "calcium_trace_lag"],
+            "isi_cv",
+        ),
+        (
+            "cascade_correlation_vs_mean_fr",
+            "Mean FR (Hz)",
+            "Pearson r",
+            plot_df[plot_df["method"].astype(str).str.startswith("cascade")],
+            "mean_fr",
+        ),
+        (
+            "calcium_correlation_vs_median_fr",
+            "Median FR (Hz)",
+            "Pearson r",
+            plot_df[plot_df["method"].astype(str) == "calcium_trace_lag"],
+            "median_fr",
+        ),
+    ]
+    for panel_idx, (key, x_label, y_label, sub, x_col) in enumerate(panel_specs, start=1):
+        panel_fig = go.Figure()
+        if key == "calcium_noise_histogram":
+            if noise_vals.size > 0:
+                panel_fig.add_trace(
+                    go.Histogram(
+                        x=noise_vals,
+                        nbinsx=30,
+                        marker=dict(color="#4C78A8", line=dict(color="white", width=0.5)),
+                        name="calcium noise ν",
+                        showlegend=False,
+                        hovertemplate="ν=%{x:.4g}<br>count=%{y}<extra></extra>",
+                    )
+                )
+        else:
+            _add_scatter_with_fit(panel_fig, sub, x_col, showlegend=False)
+            if key == "calcium_correlation_vs_isi_cv":
+                _add_saturating_exp_fit(panel_fig, sub, x_col)
+        panel_fig.update_layout(
+            template="simple_white",
+            width=760,
+            height=620,
+            title="",
+            font=dict(size=15),
+            margin=dict(l=85, r=45, t=105, b=80),
+            showlegend=False,
+        )
+        panel_fig.update_xaxes(title_text=x_label)
+        panel_fig.update_yaxes(title_text=y_label)
+        panel_html = os.path.join(subplot_dir, f"subplot{panel_idx:02d}_{key}.html")
+        panel_fig.write_html(panel_html)
+        if subplot_svg_dir is not None:
+            try:
+                panel_fig.write_image(os.path.join(subplot_svg_dir, f"subplot{panel_idx:02d}_{key}.svg"))
+            except Exception:
+                pass
+    event_panel_specs = [
+        (
+            "complex_event_rate_vs_fr_std",
+            "FR STD (Hz)",
+            "Complex event rate (Hz)",
+            "std_true_fr_hz",
+            "complex_event_rate_hz",
+        ),
+        (
+            "complex_event_rate_vs_single_spike_event_rate",
+            "Single-spike event rate (Hz)",
+            "Complex event rate (Hz)",
+            "simple_single_event_rate_hz",
+            "complex_event_rate_hz",
+        ),
+        (
+            "fr_std_vs_mean_fr",
+            "Mean FR (Hz)",
+            "FR STD (Hz)",
+            "mean_true_fr_hz",
+            "std_true_fr_hz",
+        ),
+        (
+            "single_spike_event_rate_vs_complex_event_rate",
+            "Complex event rate (Hz)",
+            "Single-spike event rate (Hz)",
+            "complex_event_rate_hz",
+            "simple_single_event_rate_hz",
+        ),
+    ]
+    for event_idx, (key, x_label, y_label, x_col, y_col) in enumerate(event_panel_specs, start=len(panel_specs) + 1):
+        panel_fig = go.Figure()
+        _add_state_scatter_with_fit(panel_fig, x_col, y_col)
+        panel_fig.update_layout(
+            template="simple_white",
+            width=760,
+            height=620,
+            title="",
+            font=dict(size=15),
+            margin=dict(l=85, r=45, t=105, b=80),
+            showlegend=False,
+        )
+        panel_fig.update_xaxes(title_text=x_label)
+        panel_fig.update_yaxes(title_text=y_label)
+        panel_html = os.path.join(subplot_dir, f"subplot{event_idx:02d}_{key}.html")
+        panel_fig.write_html(panel_html)
+        if subplot_svg_dir is not None:
+            try:
+                panel_fig.write_image(os.path.join(subplot_svg_dir, f"subplot{event_idx:02d}_{key}.svg"))
             except Exception:
                 pass
     return fig
@@ -5427,6 +7034,8 @@ def _plot_model_compare_lag_histograms(
 
     html_root, _html_ext = os.path.splitext(str(save_html))
     svg_root, _svg_ext = os.path.splitext(str(save_svg)) if save_svg is not None else (None, None)
+    subplot_dir = _model_compare_subplot_dir(save_html)
+    subplot_svg_dir = _model_compare_subplot_svg_dir(save_svg)
 
     if cal_lag_ms.size:
         panel_fig = go.Figure()
@@ -5457,10 +7066,10 @@ def _plot_model_compare_lag_histograms(
         )
         panel_fig.update_xaxes(title_text="optimal lag (ms)")
         panel_fig.update_yaxes(title_text="# cells")
-        panel_fig.write_html(f"{html_root}_subplot01_calcium_optimal_lag.html")
-        if svg_root is not None:
+        panel_fig.write_html(os.path.join(subplot_dir, "subplot01_calcium_optimal_lag.html"))
+        if subplot_svg_dir is not None:
             try:
-                panel_fig.write_image(f"{svg_root}_subplot01_calcium_optimal_lag.svg")
+                panel_fig.write_image(os.path.join(subplot_svg_dir, "subplot01_calcium_optimal_lag.svg"))
             except Exception:
                 pass
 
@@ -5494,10 +7103,60 @@ def _plot_model_compare_lag_histograms(
         )
         panel_fig.update_xaxes(title_text="optimal lag (ms)")
         panel_fig.update_yaxes(title_text="# cells")
-        panel_fig.write_html(f"{html_root}_subplot02_model_optimal_lag.html")
-        if svg_root is not None:
+        panel_fig.write_html(os.path.join(subplot_dir, "subplot02_model_optimal_lag.html"))
+        if subplot_svg_dir is not None:
             try:
-                panel_fig.write_image(f"{svg_root}_subplot02_model_optimal_lag.svg")
+                panel_fig.write_image(os.path.join(subplot_svg_dir, "subplot02_model_optimal_lag.svg"))
+            except Exception:
+                pass
+
+    suite2p_lag_ms = np.asarray(model_lag_ms_by_model.get("suite2p", []), dtype=float)
+    suite2p_lag_ms = suite2p_lag_ms[np.isfinite(suite2p_lag_ms)]
+    if cal_lag_ms.size and suite2p_lag_ms.size:
+        combined = np.concatenate([cal_lag_ms, suite2p_lag_ms])
+        bin_start = float(np.floor(np.nanmin(combined) / 25.0) * 25.0)
+        bin_end = float(np.ceil(np.nanmax(combined) / 25.0) * 25.0 + 25.0)
+        inset_fig = go.Figure()
+        for values, name, color in (
+            (cal_lag_ms, "raw calcium", "#7F7F7F"),
+            (suite2p_lag_ms, "Suite2P", "#4C78A8"),
+        ):
+            inset_fig.add_trace(
+                go.Histogram(
+                    x=values,
+                    name=name,
+                    xbins=dict(start=bin_start, end=bin_end, size=25.0),
+                    marker=dict(color=color, line=dict(color="white", width=0.7)),
+                    opacity=0.58,
+                    hovertemplate=f"{name}<br>lag=%{{x:.1f}} ms<br>count=%{{y}}<extra></extra>",
+                )
+            )
+        inset_fig.add_vline(
+            x=float(np.nanmedian(cal_lag_ms)), line_color="#111111", line_dash="dash",
+            line_width=4, layer="above", opacity=1.0,
+        )
+        inset_fig.add_vline(
+            x=float(np.nanmedian(suite2p_lag_ms)), line_color="#003B73", line_dash="dash",
+            line_width=4, layer="above", opacity=1.0,
+        )
+        inset_fig.update_layout(
+            template="simple_white",
+            width=430,
+            height=300,
+            barmode="overlay",
+            font=dict(family="Arial", size=12),
+            margin=dict(l=58, r=15, t=12, b=52),
+            legend=dict(orientation="h", x=0.5, xanchor="center", y=1.02, yanchor="bottom"),
+        )
+        inset_fig.update_xaxes(title_text="optimal lag (ms)", range=[bin_start, bin_end])
+        inset_fig.update_yaxes(title_text="# recordings", rangemode="tozero")
+        inset_html = os.path.join(subplot_dir, "subplot03_calcium_suite2p_optimal_lag_overlay.html")
+        inset_fig.write_html(inset_html)
+        if subplot_svg_dir is not None:
+            try:
+                inset_fig.write_image(
+                    os.path.join(subplot_svg_dir, "subplot03_calcium_suite2p_optimal_lag_overlay.svg")
+                )
             except Exception:
                 pass
     return fig
@@ -5959,7 +7618,9 @@ def compare_suite2p_and_cascade_bias_metrics(
         else:
             model_sets.append((label, cascade_cells, cascade_errors))
 
-    summary_dir = os.path.join(str(summary_out_dir), "model_compare")
+    use_v9_output = _loaded_cells_use_v9(loaded_cells)
+    summary_root = _append_v9_output_subfolder(summary_out_dir) if use_v9_output else str(summary_out_dir)
+    summary_dir = os.path.join(summary_root, "model_compare")
     os.makedirs(summary_dir, exist_ok=True)
     cascade_error_csv = os.path.join(summary_dir, "bias_metrics_model_compare_cascade_prediction_errors.csv")
     pd.DataFrame(
@@ -6055,12 +7716,14 @@ def compare_suite2p_and_cascade_bias_metrics(
                 true_fr_valid = true_fr[np.isfinite(true_fr)]
                 if true_fr_valid.size > 0:
                     mean_true_fr = float(np.nanmean(true_fr_valid))
+                    median_true_fr = float(np.nanmedian(true_fr_valid))
                     std_true_fr = float(np.nanstd(true_fr_valid))
                     var_true_fr = float(np.nanvar(true_fr_valid))
                     cv_true_fr = float(std_true_fr / mean_true_fr) if abs(mean_true_fr) > 1e-12 else np.nan
                     fano_true_fr = float(var_true_fr / mean_true_fr) if abs(mean_true_fr) > 1e-12 else np.nan
                 else:
                     mean_true_fr = np.nan
+                    median_true_fr = np.nan
                     std_true_fr = np.nan
                     var_true_fr = np.nan
                     cv_true_fr = np.nan
@@ -6088,6 +7751,21 @@ def compare_suite2p_and_cascade_bias_metrics(
                     st.get("spike_pkl_data", {}),
                     vol_len=int(series["vol_len"]),
                     vol_sr=float(series["vol_sr"]),
+                )
+                event_isi_summary = _event_type_mean_isi_summary_from_state_pkl(
+                    st.get("spike_pkl_data", {}),
+                    vol_len=int(series["vol_len"]),
+                    vol_sr=float(series["vol_sr"]),
+                )
+                calcium_noise_v, calcium_noise_median_diff_dff, calcium_noise_n_pairs = _cascade_standard_noise(
+                    series.get("cal_trace", []),
+                    frame_rate_hz=float(series["cal_sr"]),
+                )
+                isi_cv, mean_isi_s, std_isi_s, n_isi = _isi_cv_from_spike_idx(
+                    series.get("spk_idx", []),
+                    vol_sr_hz=float(series["vol_sr"]),
+                    vol_mask=series.get("vol_mask", None),
+                    vol_len=int(series["vol_len"]),
                 )
                 valid_duration_s = (
                     float(true_fr_valid.size) / float(series["cal_sr"])
@@ -6165,6 +7843,8 @@ def compare_suite2p_and_cascade_bias_metrics(
                             safe_state = re.sub(r"[^A-Za-z0-9]+", "_", state).strip("_") or "state"
                             safe_align = re.sub(r"[^A-Za-z0-9]+", "_", str(align_to)).strip("_") or "align"
                             out_dir = os.path.join(cell_path, str(per_cell_subdir))
+                            if str(cell.get("spike_source", "legacy")).lower() == "v9":
+                                out_dir = _append_v9_output_subfolder(out_dir)
                             fig_html = os.path.join(out_dir, f"complex_event_temporal_bias_{model_name}_{mode_name}_{safe_state}_{safe_align}.html")
                             fig_svg = os.path.join(out_dir, f"complex_event_temporal_bias_{model_name}_{mode_name}_{safe_state}_{safe_align}.svg") if bool(save_svg) else None
                             title = (
@@ -6216,10 +7896,40 @@ def compare_suite2p_and_cascade_bias_metrics(
                             "false_negative_mass": fn,
                             "true_spike_count": true_spikes,
                             "mean_true_fr_hz": mean_true_fr,
+                            "median_true_fr_hz": median_true_fr,
                             "std_true_fr_hz": std_true_fr,
                             "var_true_fr_hz2": var_true_fr,
                             "cv_true_fr": cv_true_fr,
                             "fano_true_fr": fano_true_fr,
+                            "calcium_noise_v_percent_hz_neg_half": calcium_noise_v,
+                            "calcium_noise_median_frame_diff_dff": calcium_noise_median_diff_dff,
+                            "calcium_noise_n_adjacent_pairs": int(calcium_noise_n_pairs),
+                            "isi_cv": isi_cv,
+                            "mean_isi_s": mean_isi_s,
+                            "std_isi_s": std_isi_s,
+                            "n_isi": int(n_isi),
+                            "complex_event_mean_isi_s": float(event_isi_summary.get("complex_event_mean_isi_s", np.nan))
+                            if np.isfinite(event_isi_summary.get("complex_event_mean_isi_s", np.nan))
+                            else np.nan,
+                            "complex_event_n_isi": int(event_isi_summary.get("complex_event_n_isi", 0)),
+                            "simple_burst_event_mean_isi_s": float(event_isi_summary.get("simple_burst_event_mean_isi_s", np.nan))
+                            if np.isfinite(event_isi_summary.get("simple_burst_event_mean_isi_s", np.nan))
+                            else np.nan,
+                            "simple_burst_event_n_isi": int(event_isi_summary.get("simple_burst_event_n_isi", 0)),
+                            "complex_event_to_next_spike_mean_isi_s": float(
+                                event_isi_summary.get("complex_event_to_next_spike_mean_isi_s", np.nan)
+                            )
+                            if np.isfinite(event_isi_summary.get("complex_event_to_next_spike_mean_isi_s", np.nan))
+                            else np.nan,
+                            "complex_event_to_next_spike_n": int(event_isi_summary.get("complex_event_to_next_spike_n", 0)),
+                            "simple_burst_event_to_next_spike_mean_isi_s": float(
+                                event_isi_summary.get("simple_burst_event_to_next_spike_mean_isi_s", np.nan)
+                            )
+                            if np.isfinite(event_isi_summary.get("simple_burst_event_to_next_spike_mean_isi_s", np.nan))
+                            else np.nan,
+                            "simple_burst_event_to_next_spike_n": int(
+                                event_isi_summary.get("simple_burst_event_to_next_spike_n", 0)
+                            ),
                             "n_true_fr_valid_bins": int(true_fr_valid.size),
                             "n_events_total": int(event_summary.get("n_events_total", 0)),
                             "n_complex_events_total": int(event_summary.get("n_complex_events_total", 0)),
@@ -6340,8 +8050,16 @@ def compare_suite2p_and_cascade_bias_metrics(
                     "method": "calcium_trace",
                     "calibration_mode": "",
                     "mean_fr_hz": pd.to_numeric(rr.get("mean_true_fr_hz", np.nan), errors="coerce"),
+                    "median_fr_hz": pd.to_numeric(rr.get("median_true_fr_hz", np.nan), errors="coerce"),
                     "fr_std_hz": pd.to_numeric(rr.get("std_true_fr_hz", np.nan), errors="coerce"),
                     "cv_fr": pd.to_numeric(rr.get("cv_true_fr", np.nan), errors="coerce"),
+                    "calcium_noise_v_percent_hz_neg_half": pd.to_numeric(
+                        rr.get("calcium_noise_v_percent_hz_neg_half", np.nan), errors="coerce"
+                    ),
+                    "isi_cv": pd.to_numeric(rr.get("isi_cv", np.nan), errors="coerce"),
+                    "mean_isi_s": pd.to_numeric(rr.get("mean_isi_s", np.nan), errors="coerce"),
+                    "std_isi_s": pd.to_numeric(rr.get("std_isi_s", np.nan), errors="coerce"),
+                    "n_isi": pd.to_numeric(rr.get("n_isi", np.nan), errors="coerce"),
                     "basic_correlation_no_lag": pd.to_numeric(
                         rr.get("pearson_corr_calcium_vs_true_fr_nolag", np.nan), errors="coerce"
                     ),
@@ -6368,6 +8086,30 @@ def compare_suite2p_and_cascade_bias_metrics(
     )
     corr_fr_stats_calcium_lag_svg = (
         os.path.join(summary_dir, "bias_metrics_model_compare_corr_vs_fr_stats_calcium_lag_only.svg")
+        if bool(save_svg)
+        else None
+    )
+    calcium_combined_event_rates_html = os.path.join(
+        summary_dir,
+        "bias_metrics_model_compare_calcium_corr_single_complex_event_rates.html",
+    )
+    calcium_combined_event_rates_svg = (
+        os.path.join(summary_dir, "bias_metrics_model_compare_calcium_corr_single_complex_event_rates.svg")
+        if bool(save_svg)
+        else None
+    )
+    event_rate_isi_relationships_html = os.path.join(
+        summary_dir,
+        "bias_metrics_model_compare_event_rate_isi_relationships.html",
+    )
+    event_rate_isi_relationships_svg = (
+        os.path.join(summary_dir, "bias_metrics_model_compare_event_rate_isi_relationships.svg")
+        if bool(save_svg)
+        else None
+    )
+    noise_isi_diag_html = os.path.join(summary_dir, "bias_metrics_model_compare_noise_isi_diagnostics.html")
+    noise_isi_diag_svg = (
+        os.path.join(summary_dir, "bias_metrics_model_compare_noise_isi_diagnostics.svg")
         if bool(save_svg)
         else None
     )
@@ -6421,6 +8163,31 @@ def compare_suite2p_and_cascade_bias_metrics(
                 f"smooth={float(smooth_sigma_s):.3g}s"
             ),
             methods_to_include=["calcium_trace_lag"],
+            color_single_calcium_lag_by_brain_state=False,
+        )
+        _plot_calcium_corr_combined_event_rates(
+            ok_df,
+            save_html=calcium_combined_event_rates_html,
+            save_svg=calcium_combined_event_rates_svg,
+            title=(
+                "Calcium lag-corrected correlation vs single-spike and complex event rates "
+                f"| align={align_to}"
+            ),
+        )
+        _plot_model_compare_event_rate_isi_relationships(
+            ok_df,
+            save_html=event_rate_isi_relationships_html,
+            save_svg=event_rate_isi_relationships_svg,
+            title=f"Event-rate and ISI relationships | align={align_to}",
+        )
+        _plot_model_compare_noise_isi_diagnostics(
+            ok_df,
+            save_html=noise_isi_diag_html,
+            save_svg=noise_isi_diag_svg,
+            title=(
+                "Calcium noise and ISI diagnostics | "
+                f"lag={lag_correction_mode} | align={align_to}"
+            ),
         )
         _plot_model_compare_lag_histograms(
             ok_df,
@@ -6458,6 +8225,22 @@ def compare_suite2p_and_cascade_bias_metrics(
     )
     metrics_df.attrs["corr_vs_fr_stats_calcium_lag_only_svg"] = (
         corr_fr_stats_calcium_lag_svg if len(ok_df) > 0 and bool(save_svg) else None
+    )
+    metrics_df.attrs["calcium_corr_single_complex_event_rates_html"] = (
+        calcium_combined_event_rates_html if len(ok_df) > 0 else None
+    )
+    metrics_df.attrs["calcium_corr_single_complex_event_rates_svg"] = (
+        calcium_combined_event_rates_svg if len(ok_df) > 0 and bool(save_svg) else None
+    )
+    metrics_df.attrs["event_rate_isi_relationships_html"] = (
+        event_rate_isi_relationships_html if len(ok_df) > 0 else None
+    )
+    metrics_df.attrs["event_rate_isi_relationships_svg"] = (
+        event_rate_isi_relationships_svg if len(ok_df) > 0 and bool(save_svg) else None
+    )
+    metrics_df.attrs["noise_isi_diagnostics_html"] = noise_isi_diag_html if len(ok_df) > 0 else None
+    metrics_df.attrs["noise_isi_diagnostics_svg"] = (
+        noise_isi_diag_svg if len(ok_df) > 0 and bool(save_svg) else None
     )
     metrics_df.attrs["chosen_lag_histogram_html"] = lag_hist_html if len(ok_df) > 0 else None
     metrics_df.attrs["chosen_lag_histogram_svg"] = lag_hist_svg if len(ok_df) > 0 and bool(save_svg) else None

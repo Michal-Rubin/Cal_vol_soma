@@ -3,7 +3,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import scipy.signal as sc
 from scipy.optimize import curve_fit
-from scipy.ndimage import filters 
+from scipy.ndimage import filters
+from scipy.ndimage import gaussian_filter1d
 import tifffile as tiff
 from scipy.signal import find_peaks
 import os
@@ -230,16 +231,28 @@ def compute_dff(raw_fluorescence):
     dff = corrected_fluorescence / initial_baseline
     return dff,initial_baseline,baseline_points,baseline_IDX
 
-def detect_events(fluorescence_trace, baseline_region, sigma_region,sTH=3, eTH = 1):
+CAL_SMOOTH_SIGMA_S = 0.05  # Gaussian smoothing sigma in seconds (typical 0.03-0.1)
+
+def smooth_trace(trace, time_axis, sigma_s=CAL_SMOOTH_SIGMA_S):
+    if sigma_s is None or sigma_s <= 0:
+        return np.asarray(trace, dtype=float)
+    fs = 1.0 / np.median(np.diff(time_axis))
+    return gaussian_filter1d(np.asarray(trace, dtype=float), sigma_s * fs)
+
+def detect_events(fluorescence_trace, baseline_region, sigma_region,sTH=3, eTH = None):
+    # Event starts when trace crosses above threshold and ends when it crosses back below
+    # the same threshold; a new event cannot start before the previous one ends.
     baseline = np.mean(baseline_region)
     sigma = np.std(sigma_region)
+    thr = baseline + sTH*sigma
+    end_thr = thr if eTH is None else baseline + eTH*sigma
     events = []
     event_start = None
-    
+
     for i, value in enumerate(fluorescence_trace):
-        if event_start is None and value > baseline +  sTH*sigma:
+        if event_start is None and value > thr:
             event_start = i
-        elif event_start is not None and value < baseline + eTH*sigma:
+        elif event_start is not None and value < end_thr:
             event_end = i
             event_peak = np.max(fluorescence_trace[event_start:event_end])
             event_amplitude = (event_peak - baseline) / sigma
@@ -469,8 +482,9 @@ if __name__  == "__main__":
     #corRange = round(0.1*len(trF))
     #plt.plot()
     Base = sorted(trF)
-    CalR = trF[corRange]
-    transients,sig,meanB = detect_events(trF,CalR,CalR)
+    trF_s = smooth_trace(trF, CalAX, CAL_SMOOTH_SIGMA_S)
+    CalR = trF_s[corRange]
+    transients,sig,meanB = detect_events(trF_s,CalR,CalR)
 
 
 

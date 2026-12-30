@@ -1,0 +1,33 @@
+Usage:
+  bash scripts/run_cascade_training_cluster.sh [options]
+
+Main options:
+  --repo DIR                 Path to cal_vol_soma repo on the cluster.
+  --notebook FILE            Notebook to execute. Default: $REPO_DIR/cascade_training.ipynb
+  --cascade-repo DIR         Path to CASCADE repo containing cascade2p.
+  --csv FILE                 CSV/database with cell links used to build CASCADE .mat files.
+  --base-out DIR             Root folder for prepared variants/splits.
+  --model-out DIR            Root folder for trained model folders.
+  --report-out DIR           Root folder for CSV reports and summary figures.
+  --model-family NAME        Prefix/name for model outputs.
+  --run-name NAME            Name used only for executed-notebook/log filenames.
+  --variants LIST            Comma-separated variants to train/evaluate.
+  --noise-levels LIST        Comma-separated noise levels. Default: 2,4,6,8,10,14,19
+  --ensemble-size N          Ensemble size. Default: 5
+  --kernel NAME              Jupyter kernel name. Default: python3
+  --conda-env NAME           Optional conda env to activate before running.
+  --force-retrain            Retrain even if model files already exist.
+  --force-reeval             Recompute evaluation CSVs even if they already exist.
+  --dry-run                  Print resolved settings and exit.
+
+Example:
+  bash scripts/run_cascade_training_cluster.sh \
+    --repo /home/michal.rubin1/cal_vol_soma \
+    --cascade-repo /home/michal.rubin1/cal_vol_soma/_cascade_ref_repo \
+    --csv /data/Michal_Rubin/Dendrites/PyrLowFR.csv \
+    --base-out /data/Michal_Rubin/cascade_training \
+    --model-out /data/Michal_Rubin/cascade_training/models_leave_one_cell \
+    --report-out /data/Michal_Rubin/cascade_training/reports_leave_one_cell \
+    --model-family GC8m_EX_30hz_smothing50ms_CA1 \
+    --variants f01_p8 \
+    --conda-env Cascade38

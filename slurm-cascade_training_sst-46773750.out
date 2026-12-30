@@ -1,0 +1,81 @@
+Resolved CASCADE training run:
+  repo:          /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma
+  notebook:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_sst.ipynb
+  cascade repo:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/_cascade_ref_repo
+  csv/database:  /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/Dendrites/SST_Final.csv
+  base out:      /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained
+  model out:     /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/models_leave_one_cell
+  report out:    /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell
+  model family:  GC8m_SST_30hz_smothing50ms
+  variants:      f01_p8
+  noise levels:  2,6,10,19
+  ensemble size: 5
+  batch size:    256
+  epochs:        20
+  transfer:      1
+  template:      Interneurons_GC8+_30Hz_smoothing50ms_high_noise
+  kernel:        CascadeGPU
+  force retrain: 0
+  force reeval:  0
+  retrain before:
+  executed nb:   /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell/notebooks/cascade_training_sst_20260617_140606.ipynb
+  log:           /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/cascade_training_sst/transfer_trained/reports_leave_one_cell/logs/cascade_training_sst_20260617_140606.log
+[NbConvertApp] Converting notebook /ems/elsc-labs/adam-y/Adam-Lab-Shared/Data/Michal_Rubin/code/cal_vol_soma/cascade_training_sst.ipynb to notebook
+2026-06-17 14:08:03.702289: I tensorflow/core/util/port.cc:113] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-06-17 14:08:10.084679: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:9261] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-06-17 14:08:10.084751: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:607] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-06-17 14:08:11.067625: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1515] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+2026-06-17 14:08:13.447130: I tensorflow/core/platform/cpu_feature_guard.cc:182] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F AVX512_VNNI AVX512_BF16 AVX_VNNI FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-06-17 14:08:25.491526: W tensorflow/compiler/tf2tensorrt/utils/py_utils.cc:38] TF-TRT Warning: Could not find TensorRT
+2026-06-17 14:08:41.496609: W tensorflow/core/common_runtime/gpu/gpu_device.cc:2348] TensorFlow was not built with CUDA kernel binaries compatible with compute capability 12.0. CUDA kernels will be jit-compiled from PTX, which could take 30 minutes or longer.
+2026-06-17 14:08:41.504585: W tensorflow/core/common_runtime/gpu/gpu_device.cc:2348] TensorFlow was not built with CUDA kernel binaries compatible with compute capability 12.0. CUDA kernels will be jit-compiled from PTX, which could take 30 minutes or longer.
+2026-06-17 14:08:41.615123: W tensorflow/core/common_runtime/gpu/gpu_bfc_allocator.cc:47] Overriding orig_value setting because the TF_FORCE_GPU_ALLOW_GROWTH environment variable is set. Original config value was 0.
+2026-06-17 14:08:41.615924: I tensorflow/core/common_runtime/gpu/gpu_device.cc:1929] Created device /job:localhost/replica:0/task:0/device:GPU:0 with 94893 MB memory:  -> device: 0, name: NVIDIA RTX PRO 6000 Blackwell Server Edition, pci bus id: 0000:42:00.0, compute capability: 12.0
+2026-06-17 14:08:49.675182: I external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:454] Loaded cuDNN version 8904
+2026-06-17 14:08:55.051295: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-17 14:09:18.646246: I external/local_tsl/tsl/platform/default/subprocess.cc:304] Start cannot spawn child process: No such file or directory
+2026-06-17 14:09:48.410883: I external/local_xla/xla/service/service.cc:168] XLA service 0x7f86bdab6bd0 initialized for platform CUDA (this does not guarantee that XLA will be used). Devices:
+2026-06-17 14:09:48.410926: I external/local_xla/xla/service/service.cc:176]   StreamExecutor device (0): NVIDIA RTX PRO 6000 Blackwell Server Edition, Compute Capability 12.0
+2026-06-17 14:09:48.522001: I tensorflow/compiler/mlir/tensorflow/utils/dump_mlir_util.cc:269] disabling MLIR crash reproducer, set env var `MLIR_CRASH_REPRODUCER_DIRECTORY` to enable.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1781694588.802590 2779233 device_compiler.h:186] Compiled cluster using XLA!  This line is logged at most once for the lifetime of the process.
+[NbConvertApp] ERROR | Kernel died while waiting for execute reply.
+Traceback (most recent call last):
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/bin/jupyter-nbconvert", line 6, in <module>
+    sys.exit(main())
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/jupyter_core/application.py", line 284, in launch_instance
+    super().launch_instance(argv=argv, **kwargs)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/traitlets/config/application.py", line 1082, in launch_instance
+    app.start()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 420, in start
+    self.convert_notebooks()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 597, in convert_notebooks
+    self.convert_single_notebook(notebook_filename)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 563, in convert_single_notebook
+    output, resources = self.export_single_notebook(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 487, in export_single_notebook
+    output, resources = self.exporter.from_filename(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 201, in from_filename
+    return self.from_file(f, resources=resources, **kw)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 220, in from_file
+    return self.from_notebook_node(
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/exporters/notebook.py", line 36, in from_notebook_node
+    nb_copy, resources = super().from_notebook_node(nb, resources, **kw)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 154, in from_notebook_node
+    nb_copy, resources = self._preprocess(nb_copy, resources)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 353, in _preprocess
+    nbc, resc = preprocessor(nbc, resc)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/preprocessors/base.py", line 48, in __call__
+    return self.preprocess(nb, resources)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/preprocessors/execute.py", line 103, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbconvert/preprocessors/execute.py", line 124, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/jupyter_core/utils/__init__.py", line 165, in wrapped
+    return loop.run_until_complete(inner)
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/asyncio/base_events.py", line 649, in run_until_complete
+    return future.result()
+  File "/ems/elsc-labs/adam-y/michal.rubin1/anaconda3/envs/CascadeGPU/lib/python3.10/site-packages/nbclient/client.py", line 1009, in async_execute_cell
+    raise DeadKernelError("Kernel died") from None
+nbclient.exceptions.DeadKernelError: Kernel died

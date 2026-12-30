@@ -755,7 +755,7 @@ for l in range(len(path)):
 #     t0Ax = list(range(0, len(t0)))
 #     figS = go.Figure()
 #     figS.add_trace(go.Scatter(x= slopeAx, y= slope, name="AvgCal",mode="lines+markers",  line=dict(dash="dash", width=1, color="rgba(0, 0, 255, 0.5)"), marker=dict(color='blue')))
-#     pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'slopesTranFR.html')    
+#     pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'slopesTranFR.html')    
 #     figS.update_layout(
 #     title="cal-vol",
 #     plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -765,12 +765,12 @@ for l in range(len(path)):
 #         width=2500,  # Set the figure width in pixels
 #         height=750, # Set the figure height in pixels
 #     )
-#     figS.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'slopesTranFR.svg'), format="svg")
+#     figS.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'slopesTranFR.svg'), format="svg")
 
 
 #     figT = go.Figure()
 #     figT.add_trace(go.Scatter(x= t0Ax, y= t0, name="AvgCal",mode="lines+markers",  line=dict(dash="dash", width=1, color="rgba(0, 0, 255, 0.5)"), marker=dict(color='blue')))
-#     pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'MidPointTranFR.html')    
+#     pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'MidPointTranFR.html')    
 #     figT.update_layout(
 #     title="cal-vol",
 #     plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -780,7 +780,7 @@ for l in range(len(path)):
 #         width=2500,  # Set the figure width in pixels
 #         height=750, # Set the figure height in pixels
 #     )
-#     figT.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'MidPointTranFR.svg'), format="svg")
+#     figT.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'MidPointTranFR.svg'), format="svg")
 FullFR = []
 FullMS = []
 
@@ -1007,7 +1007,7 @@ if len(volTCbs) > 0:
     t0Ax = list(range(0, len(t0)))
     figS = go.Figure()
     figS.add_trace(go.Scatter(x= slopeAx, y= slope, name="AvgCal",mode="lines+markers",  line=dict(dash="dash", width=1, color="rgba(0, 0, 255, 0.5)"), marker=dict(color='blue')))
-    pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'slopesTranMotorTS.html')    
+    pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'slopesTranMotorTS.html')    
     figS.update_layout(
     title="cal-vol",
     plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -1017,12 +1017,12 @@ if len(volTCbs) > 0:
         width=2500,  # Set the figure width in pixels
         height=750, # Set the figure height in pixels
     )
-    figS.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'slopesTranMotorTS.svg'), format="svg")
+    figS.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'slopesTranMotorTS.svg'), format="svg")
 
 
     figT = go.Figure()
     figT.add_trace(go.Scatter(x= t0Ax, y= t0, name="AvgCal",mode="lines+markers",  line=dict(dash="dash", width=1, color="rgba(0, 0, 255, 0.5)"), marker=dict(color='blue')))
-    pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'MidPointTranMotorTS.html')    
+    pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'MidPointTranMotorTS.html')    
     figT.update_layout(
     title="cal-vol",
     plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -1032,7 +1032,7 @@ if len(volTCbs) > 0:
         width=2500,  # Set the figure width in pixels
         height=750, # Set the figure height in pixels
     )
-    figT.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'MidPointTranMotorTS.svg'), format="svg")
+    figT.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'MidPointTranMotorTS.svg'), format="svg")
 
 
 flatCalDiff = [i for i in calDiffAll]
@@ -1042,7 +1042,7 @@ X = list(range(0, len(flatCalDiff)))
 X2 = list(range(0, len(flatFrDiff)))
 figD = go.Figure()
 figD.add_trace(go.Scatter(x=flatFrDiff, y = flatCalDiff,mode="markers",marker=dict(color="black", size=3),name="cal fr diff"))
-pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'CalDiffToFRdiff.html')    
+pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'CalDiffToFRdiff.html')    
 figD.update_layout(
 title="cal-vol",
 plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -1052,11 +1052,11 @@ figD.update_layout(
     width=2500,  # Set the figure width in pixels
     height=750, # Set the figure height in pixels
 )
-figD.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'CalDiffToFRdiff.svg'), format="svg")
+figD.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'CalDiffToFRdiff.svg'), format="svg")
 figA = go.Figure()
 figA.add_trace(go.Scatter(x=X, y = calDIff,mode="markers",marker=dict(color="black", size=3),name="cal diff"))
 figA.add_trace(go.Scatter(x=X2, y = FrDiffSC,mode="markers",marker=dict(color="black", size=3),name="fr diff"))
-pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'CalDiffAndFRdiff.html')    
+pathFig = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'CalDiffAndFRdiff.html')    
 figA.update_layout(
 title="cal-vol",
 plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
@@ -1066,7 +1066,7 @@ figA.update_layout(
     width=2500,  # Set the figure width in pixels
     height=750, # Set the figure height in pixels
 )
-figA.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST', f'CalDiffAndFRdiff.svg'), format="svg")
+figA.write_image(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST', f'CalDiffAndFRdiff.svg'), format="svg")
 
 
 FullMSL = [item for sublist in FullMS for item in sublist]
@@ -1094,10 +1094,10 @@ FrOff  = [FullFRL[i]  for i in range(len(FullFR))  if motOff_mask[i]]
 # Make plots
 ##p_on  = plot_state(df_on, "motOn")
 #p_off = plot_state(df_off, "motOff")
-pathOn = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',"motOn_plot.svg")
-pathOff = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',"motOff_plot.svg")
-pathOnH = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',"motOn_plot.html")
-pathOffH = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',"motOff_plot.html")
+pathOn = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',"motOn_plot.svg")
+pathOff = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',"motOff_plot.svg")
+pathOnH = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',"motOn_plot.html")
+pathOffH = os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',"motOff_plot.html")
 fig_on  = plot_traces_subplot(calOn, FrOn, "Motor ON")
 fig_off = plot_traces_subplot(calOff, FrOff, "Motor OFF")
 
@@ -1109,5 +1109,5 @@ fig_on.write_html(pathOnH)
 fig_on.write_image(pathOn)
 fig_off.write_html(pathOffH)
 fig_off.write_image(pathOff)
-#p_on.save(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',r"motOn_plotS.svg"), width=8, height=6, units="in")
-#p_off.save(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2025\SST',r"motOff_plotS.svg"), width=8, height=6, units="in")
+#p_on.save(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',r"motOn_plotS.svg"), width=8, height=6, units="in")
+#p_off.save(os.path.join(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2025\SST',r"motOff_plotS.svg"), width=8, height=6, units="in")

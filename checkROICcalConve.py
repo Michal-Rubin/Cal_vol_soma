@@ -21,6 +21,7 @@ import plotly.io as pio
 import h5py
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.widgets import RangeSlider
 import scipy.signal as sc
 from scipy.optimize import curve_fit
 from scipy.ndimage import filters 
@@ -189,8 +190,8 @@ def get_calROImask(xml_path, orig_shape=(1152,1152), img_shape=(512,512)):
     return np.stack(masks)
 
 # ==== Load XML ====
-homeP = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\SRUGC18\L\03-07-25\fov1\cal'
-homeVol = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\SRUGC18\L\03-07-25\fov1'
+homeP = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov7\cal'
+homeVol = r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov7'
 vol_xml_path = os.path.join(homeP,r"ROIs.xaml")
 vol_Mean_path = os.path.join(homeVol,r"Mean.tif")
 xml_path = os.path.join(homeP,r"ROIs.xaml")
@@ -211,8 +212,9 @@ rr_vol = get_rois_mask(homeVol)
 rr = get_calROImask(xml_path)
 
 # ==== Plot ====
-plt.figure()
-plt.imshow(min_img,  cmap="gray", vmin=np.percentile(min_img, 1), vmax=np.percentile(min_img, 99))
+fig = plt.figure()
+min_vmin, min_vmax = np.percentile(min_img, (2, 98))
+min_display = plt.imshow(min_img,  cmap="gray", vmin=min_vmin, vmax=min_vmax)
 
 # Overlay each mask
 for i, mask in enumerate(rr):
@@ -232,13 +234,23 @@ plt.title("ROIs over Min Projection")
 plt.axis("off")
 
 # Ensure the layout is tight
-plt.tight_layout()
+plt.tight_layout(rect=[0, 0.08, 1, 1])
+slider_ax = fig.add_axes([0.2, 0.03, 0.6, 0.03])
+contrast_slider = RangeSlider(
+    slider_ax,
+    "contrast",
+    float(np.min(min_img)),
+    float(np.max(min_img)),
+    valinit=(float(min_vmin), float(min_vmax)),
+)
+contrast_slider.on_changed(lambda vals: (min_display.set_clim(vals), fig.canvas.draw_idle()))
 out_path = os.path.join(homeP,r"ROIs_overlay.png")
 plt.savefig(out_path, dpi=300, bbox_inches="tight")   # high-quality PNG
 plt.show(block=True)
 
-plt.figure()
-plt.imshow(vol_Mean,  cmap="gray", vmin=np.percentile(min_img, 1), vmax=np.percentile(min_img, 99))
+fig = plt.figure()
+mean_vmin, mean_vmax = np.percentile(vol_Mean, (2, 98))
+mean_display = plt.imshow(vol_Mean,  cmap="gray", vmin=mean_vmin, vmax=mean_vmax)
 
 # Overlay each mask
 for i, mask in enumerate(rr_vol):
@@ -258,7 +270,16 @@ plt.title("ROIs over Min Projection")
 plt.axis("off")
 
 # Ensure the layout is tight
-plt.tight_layout()
+plt.tight_layout(rect=[0, 0.08, 1, 1])
+slider_ax = fig.add_axes([0.2, 0.03, 0.6, 0.03])
+contrast_slider = RangeSlider(
+    slider_ax,
+    "contrast",
+    float(np.min(vol_Mean)),
+    float(np.max(vol_Mean)),
+    valinit=(float(mean_vmin), float(mean_vmax)),
+)
+contrast_slider.on_changed(lambda vals: (mean_display.set_clim(vals), fig.canvas.draw_idle()))
 out_path = os.path.join(homeP,r"vol_ROIs_overlay.png")
 plt.savefig(out_path, dpi=300, bbox_inches="tight")   # high-quality PNG
 plt.show(block=True)

@@ -13,31 +13,39 @@ from plotly.subplots import make_subplots
 if 'sst_corr_summary_df' not in globals() or not isinstance(sst_corr_summary_df, pd.DataFrame):
     raise RuntimeError('Run NEW_CELL: SST_CORR_ANLSYS_FIVE_PANEL_SUMMARY first (sst_corr_summary_df is missing).')
 
-# --- cluster mapping from metadata ---
-DB_PATH = r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\SST_Final.csv"
-CLUSTER_COL_CANDIDATES = ['subGroup', 'cluster', 'Cluster', 'clust', 'cellCluster', 'group']
+# --- cluster mapping from main SST calcium-clustering output ---
+CLUSTER_CSV_PATH = r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2026\SST\clustering\final\sst_calcium_trace_clusters_clean.csv"
+CLUSTER_COL = 'hier_cluster'
 
-md = pd.read_csv(DB_PATH)
-if 'Link' not in md.columns:
-    raise RuntimeError("SST_Final.csv missing 'Link' column for path mapping")
+if not os.path.isfile(CLUSTER_CSV_PATH):
+    raise RuntimeError(f"Cluster CSV not found: {CLUSTER_CSV_PATH}")
 
-cluster_col = None
-for c in CLUSTER_COL_CANDIDATES:
-    if c in md.columns:
-        cluster_col = c
-        break
-if cluster_col is None:
-    raise RuntimeError(f'No cluster column found in metadata. Tried: {CLUSTER_COL_CANDIDATES}')
+clu = pd.read_csv(CLUSTER_CSV_PATH)
+path_col = next((c for c in ['folder', 'Link', 'cell_path', 'trace_path'] if c in clu.columns), None)
+if path_col is None:
+    raise RuntimeError("Cluster CSV has no path column (expected folder/Link/cell_path/trace_path).")
+if CLUSTER_COL not in clu.columns:
+    raise RuntimeError(f"Cluster CSV missing '{CLUSTER_COL}' column: {CLUSTER_CSV_PATH}")
 
-md2 = md[['Link', cluster_col]].copy()
-md2 = md2.rename(columns={'Link': 'folder', cluster_col: 'cluster'})
-md2['folder'] = md2['folder'].astype(str).str.strip()
-md2['cluster'] = md2['cluster'].astype(str).str.strip().replace({'': 'unknown', 'nan': 'unknown', 'None': 'unknown'})
+def _norm_cell_path(path_like):
+    path = str(path_like).strip()
+    if os.path.basename(path).lower().endswith(('.csv', '.pkl', '.tif', '.html', '.svg', '.png', '.pdf')):
+        path = os.path.dirname(path)
+    return os.path.normcase(os.path.normpath(path))
+
+md2 = clu[[path_col, CLUSTER_COL]].copy()
+md2 = md2.rename(columns={path_col: 'folder', CLUSTER_COL: 'cluster'})
+md2['folder_key'] = md2['folder'].map(_norm_cell_path)
+md2['cluster'] = pd.to_numeric(md2['cluster'], errors='coerce')
+md2 = md2[np.isfinite(md2['cluster'])].copy()
+md2['cluster'] = md2['cluster'].astype(int).astype(str)
+md2 = md2.drop_duplicates(subset=['folder_key'], keep='first')
 
 # merge with existing correlation summary
 cdf = sst_corr_summary_df.copy()
 cdf['folder'] = cdf['folder'].astype(str).str.strip()
-cdf = cdf.merge(md2, on='folder', how='left')
+cdf['folder_key'] = cdf['folder'].map(_norm_cell_path)
+cdf = cdf.merge(md2[['folder_key', 'cluster']], on='folder_key', how='left')
 cdf['cluster'] = cdf['cluster'].astype(str).str.strip().replace({'': 'unknown', 'nan': 'unknown', 'None': 'unknown'})
 
 # metrics for requested panels
@@ -104,14 +112,14 @@ fig.update_layout(
     template='plotly_white',
     width=1400,
     height=980,
-    title=f'SST cluster property summary | cluster_col={cluster_col} | n_cells={len(cdf)}',
+    title=f'SST cluster property summary | cluster_col={CLUSTER_COL} | n_cells={len(cdf)}',
 )
 fig.update_xaxes(showgrid=True, gridcolor='rgba(0,0,0,0.16)', zeroline=False)
 fig.update_yaxes(showgrid=True, gridcolor='rgba(0,0,0,0.16)', zeroline=False)
 fig.show()
 
 # Save
-OUT_DIR_CLUSTER = OUT_DIR if ('OUT_DIR' in globals() and OUT_DIR is not None) else r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data summery\2026\SST\BasicCorr"
+OUT_DIR_CLUSTER = OUT_DIR if ('OUT_DIR' in globals() and OUT_DIR is not None) else r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\data_summery\2026\SST\BasicCorr"
 os.makedirs(OUT_DIR_CLUSTER, exist_ok=True)
 OUT_STEM_CLUSTER = f'sst_cluster_property_summary_sigma{SIGMA_BASIC_TARGET:.2f}' if 'SIGMA_BASIC_TARGET' in globals() else 'sst_cluster_property_summary'
 

@@ -89,6 +89,9 @@ SHAPE_POST_MS = 500.0
 SHAPE_SPIKE_CAP = 6
 AUC_SPIKE_MASK_PRE_MS = 2.0
 AUC_SPIKE_MASK_POST_MS = 4.0
+SIMPLE_COMPLEX_BOOTSTRAP_N = 1000
+SIMPLE_COMPLEX_PERMUTATION_N = 1000
+SIMPLE_COMPLEX_RANDOM_STATE = 2026
 
 
 def _safe_cal_sr(v, default=30.0):
@@ -1037,6 +1040,811 @@ def _safe_write_svg(fig, path):
         print(f"[WARN] could not save SVG: {path} ({e})")
 
 
+def _safe_write_svg_cm(fig, path, width_cm, height_cm):
+    """Save an SVG whose physical page size is explicitly expressed in cm."""
+    width_px = int(round(float(width_cm) / 2.54 * 96.0))
+    height_px = int(round(float(height_cm) / 2.54 * 96.0))
+    try:
+        fig.write_image(path, width=width_px, height=height_px, format="svg")
+        with open(path, "r", encoding="utf-8") as f:
+            svg = f.read()
+        svg = re.sub(r'width="[^"]+"', f'width="{float(width_cm):g}cm"', svg, count=1)
+        svg = re.sub(r'height="[^"]+"', f'height="{float(height_cm):g}cm"', svg, count=1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(svg)
+    except Exception as e:
+        print(f"[WARN] could not save cm-sized SVG: {path} ({e})")
+
+
+def _eventcal3_sig_label(p):
+    try:
+        p = float(p)
+    except Exception:
+        return "n/a"
+    if not np.isfinite(p):
+        return "n/a"
+    if p < 1e-4:
+        return "****"
+    if p < 1e-3:
+        return "***"
+    if p < 1e-2:
+        return "**"
+    if p < 0.05:
+        return "*"
+    return "n.s."
+
+
+def _eventcal3_holm(p_values):
+    p = np.asarray(p_values, dtype=float)
+    out = np.full(p.size, np.nan, dtype=float)
+    finite = np.flatnonzero(np.isfinite(p))
+    if finite.size == 0:
+        return out
+    order = finite[np.argsort(p[finite])]
+    running = 0.0
+    for rank, idx in enumerate(order):
+        running = max(running, min(1.0, (len(order) - rank) * p[idx]))
+        out[idx] = running
+    return out
+
+
+def _brain_state_property_mixedlm(cell_state, value_col, state_order):
+    pair_cols = [
+        "metric", "state_a", "state_b", "contrast_b_minus_a", "se", "z_statistic",
+        "p_value_raw", "p_value_tukey_approx", "p_value_holm",
+        "significance_tukey_approx", "significance_holm", "n_state_a", "n_state_b",
+    ]
+    model_cols = ["metric", "test", "statistic", "df", "p_value", "n_observations", "n_groups", "method", "status"]
+    empty_pairs = pd.DataFrame(columns=pair_cols)
+    if smf is None or spstats is None:
+        return empty_pairs, pd.DataFrame([{
+            "metric": value_col, "test": "brain_state_fixed_effect_likelihood_ratio",
+            "statistic": np.nan, "df": np.nan, "p_value": np.nan,
+            "n_observations": 0, "n_groups": 0,
+            "method": "MixedLM random intercept=cell_folder", "status": "failed:missing statsmodels/scipy",
+        }], columns=model_cols)
+    d = cell_state[["cell_folder", "brain_state", value_col]].copy()
+    d["brain_state"] = d["brain_state"].astype(str).str.lower().str.strip()
+    d["value"] = pd.to_numeric(d[value_col], errors="coerce")
+    d = d[d["brain_state"].isin(state_order) & np.isfinite(d["value"])].copy()
+    if len(d) < 3:
+        return empty_pairs, pd.DataFrame(columns=model_cols)
+    d["mixed_group"] = d["cell_folder"].astype(str).str.strip()
+    d["mixed_group"] = d["mixed_group"].where(d["mixed_group"].ne("") & d["mixed_group"].ne("nan"), [f"row_{i}" for i in d.index])
+    counts = d["brain_state"].value_counts().reindex(state_order, fill_value=0)
+    active = [s for s in state_order if int(counts[s]) > 0]
+    if len(active) < 2:
+        return empty_pairs, pd.DataFrame(columns=model_cols)
+    d["brain_state"] = pd.Categorical(d["brain_state"], categories=active, ordered=True)
+    reference = active[0]
+    method = "ML linear mixed-effects model; fixed effect=brain_state; random intercept=cell_folder"
+    try:
+        formula = f"value ~ C(brain_state, Treatment(reference='{reference}'))"
+        last_error = None
+        full_fit = null_fit = None
+        for opt in ("lbfgs", "powell", "nm"):
+            try:
+                full_fit = smf.mixedlm(formula, d, groups=d["mixed_group"]).fit(reml=False, method=opt, disp=False)
+                null_fit = smf.mixedlm("value ~ 1", d, groups=d["mixed_group"]).fit(reml=False, method=opt, disp=False)
+                break
+            except Exception as exc:
+                last_error = exc
+        if full_fit is None or null_fit is None:
+            raise last_error if last_error is not None else RuntimeError("MixedLM failed")
+        lrt = max(0.0, 2.0 * (float(full_fit.llf) - float(null_fit.llf)))
+        lrt_df = int(len(active) - 1)
+        model = pd.DataFrame([{
+            "metric": value_col, "test": "brain_state_fixed_effect_likelihood_ratio",
+            "statistic": lrt, "df": lrt_df, "p_value": float(spstats.chi2.sf(lrt, lrt_df)),
+            "n_observations": int(len(d)), "n_groups": int(d["mixed_group"].nunique()),
+            "method": method, "status": "ok" if bool(getattr(full_fit, "converged", True)) else "not_converged",
+        }], columns=model_cols)
+        params = full_fit.fe_params
+        names = list(params.index)
+        cov = full_fit.cov_params().loc[names, names].to_numpy(float)
+        vals = params.to_numpy(float)
+        name_to_i = {name: i for i, name in enumerate(names)}
+
+        def mean_vector(state):
+            v = np.zeros(len(names), dtype=float)
+            v[name_to_i["Intercept"]] = 1.0
+            if state != reference:
+                coef = f"C(brain_state, Treatment(reference='{reference}'))[T.{state}]"
+                if coef in name_to_i:
+                    v[name_to_i[coef]] = 1.0
+            return v
+
+        rows = []
+        for i, state_a in enumerate(active):
+            for state_b in active[i + 1:]:
+                contrast = mean_vector(state_b) - mean_vector(state_a)
+                estimate = float(contrast @ vals)
+                se = float(np.sqrt(max(float(contrast @ cov @ contrast), 0.0)))
+                z = estimate / se if se > 0 else np.nan
+                p_raw = float(2.0 * spstats.norm.sf(abs(z))) if np.isfinite(z) else np.nan
+                p_tukey = np.nan
+                if np.isfinite(z) and hasattr(spstats, "studentized_range"):
+                    p_tukey = float(spstats.studentized_range.sf(np.sqrt(2.0) * abs(z), len(active), np.inf))
+                rows.append({
+                    "metric": value_col, "state_a": state_a, "state_b": state_b,
+                    "contrast_b_minus_a": estimate, "se": se, "z_statistic": z,
+                    "p_value_raw": p_raw, "p_value_tukey_approx": p_tukey,
+                    "n_state_a": int(counts[state_a]), "n_state_b": int(counts[state_b]),
+                })
+        pairs = pd.DataFrame(rows)
+        pairs["p_value_holm"] = _eventcal3_holm(pairs["p_value_raw"].to_numpy(float))
+        pairs["significance_tukey_approx"] = pairs["p_value_tukey_approx"].map(_eventcal3_sig_label)
+        pairs["significance_holm"] = pairs["p_value_holm"].map(_eventcal3_sig_label)
+        return pairs.reindex(columns=pair_cols), model
+    except Exception as exc:
+        return empty_pairs, pd.DataFrame([{
+            "metric": value_col, "test": "brain_state_fixed_effect_likelihood_ratio",
+            "statistic": np.nan, "df": np.nan, "p_value": np.nan,
+            "n_observations": int(len(d)), "n_groups": int(d["mixed_group"].nunique()),
+            "method": method, "status": f"failed:{type(exc).__name__}:{exc}",
+        }], columns=model_cols)
+
+
+def _add_brain_state_property_stats(fig, df, value_col, pairs, state_order, row=1, col=1):
+    if pairs is None or len(pairs) == 0:
+        return
+    y = pd.to_numeric(df[value_col], errors="coerce").to_numpy(float)
+    y = y[np.isfinite(y)]
+    if y.size == 0:
+        return
+    span = max(float(np.ptp(y)), max(abs(float(np.nanmedian(y))), 1.0) * 0.2)
+    y0 = float(np.max(y)) + 0.05 * span
+    step = max(0.045 * span, 0.03)
+    for level, (_, p) in enumerate(pairs.iterrows()):
+        a, b = str(p["state_a"]), str(p["state_b"])
+        if a not in state_order or b not in state_order:
+            continue
+        yy = y0 + level * step
+        yb = yy - 0.25 * step
+        label = str(p.get("significance_tukey_approx", p.get("significance_holm", "n/a")))
+        fig.add_shape(type="line", x0=a, x1=b, y0=yb, y1=yb, line=dict(color="rgba(90,90,90,0.55)", width=0.7), row=row, col=col)
+        fig.add_shape(type="line", x0=a, x1=a, y0=yb, y1=yy, line=dict(color="rgba(90,90,90,0.55)", width=0.7), row=row, col=col)
+        fig.add_shape(type="line", x0=b, x1=b, y0=yb, y1=yy, line=dict(color="rgba(90,90,90,0.55)", width=0.7), row=row, col=col)
+        fig.add_annotation(x=b, y=yy, text=label, showarrow=False, xanchor="center", yanchor="bottom",
+                           font=dict(size=13, color="black"), row=row, col=col)
+    fig.update_yaxes(range=[float(np.min(y)) - 0.08 * span, y0 + (len(pairs) + 0.75) * step], row=row, col=col)
+
+
+def _brain_state_property_violin_fig(cell_state, specs, state_order, pairwise_by_metric=None):
+    colors = {
+        "anst": ("#1f77b4", "rgba(31,119,180,0.28)"),
+        "awake": ("#2ca02c", "rgba(44,160,44,0.28)"),
+        "motor": ("#ff7f0e", "rgba(255,127,14,0.25)"),
+        "rest": ("#9467bd", "rgba(148,103,189,0.30)"),
+    }
+    label = {"anst": "anesthetized", "awake": "awake", "motor": "motor", "rest": "rest"}
+    fig = make_subplots(rows=1, cols=len(specs), subplot_titles=["" for _ in specs], horizontal_spacing=0.10)
+    for col_idx, (value_col, y_title) in enumerate(specs, start=1):
+        for state in state_order:
+            sub = cell_state[cell_state["brain_state"].astype(str) == state].copy()
+            y = pd.to_numeric(sub[value_col], errors="coerce")
+            sub = sub[np.isfinite(y)].copy()
+            if len(sub) == 0:
+                continue
+            line_color, fill_color = colors.get(state, ("black", "rgba(150,150,150,0.25)"))
+            fig.add_trace(
+                go.Violin(
+                    x=[state] * len(sub),
+                    y=pd.to_numeric(sub[value_col], errors="coerce"),
+                    name=label.get(state, state),
+                    showlegend=False,
+                    points="all",
+                    jitter=0.42,
+                    pointpos=0,
+                    width=0.95,
+                    scalemode="width",
+                    box_visible=True,
+                    meanline_visible=True,
+                    line=dict(color=line_color, width=1.4),
+                    fillcolor=fill_color,
+                    marker=dict(color=line_color, size=6.5, opacity=0.75),
+                    hovertext=sub["cell_label"].astype(str) + "<br>chunks=" + sub["n_trace_chunks"].astype(str),
+                    hovertemplate="%{hovertext}<br>%{y:.4g}<extra></extra>",
+                ),
+                row=1,
+                col=col_idx,
+            )
+        _add_brain_state_property_stats(
+            fig, cell_state, value_col,
+            None if pairwise_by_metric is None else pairwise_by_metric.get(value_col),
+            state_order, row=1, col=col_idx,
+        )
+        fig.update_xaxes(
+            title_text="brain state", categoryorder="array", categoryarray=state_order,
+            tickmode="array", tickvals=state_order, ticktext=[label.get(s, s) for s in state_order],
+            showline=True, linecolor="black", ticks="outside", showgrid=False, row=1, col=col_idx,
+        )
+        fig.update_yaxes(title_text=y_title, showline=True, linecolor="black", ticks="outside", showgrid=False,
+                         zeroline=True, zerolinecolor="rgba(150,150,150,0.25)", row=1, col=col_idx)
+    fig.update_layout(
+        template="simple_white", title="", width=650 if len(specs) == 1 else 1500, height=620,
+        violinmode="group", margin=dict(l=85, r=35, t=35, b=90),
+        font=dict(family="Arial", size=16, color="#06285c"),
+    )
+    return fig
+
+
+def resave_brain_state_property_violins(out_dir=None, filename_tag=""):
+    if out_dir is None:
+        out_dir = os.path.join(POP_SUMMARY_DIR, "brain_state_properties")
+    csv_path = os.path.join(out_dir, _with_filename_tag("brain_state_cellavg_properties.csv", filename_tag))
+    if not os.path.isfile(csv_path):
+        raise FileNotFoundError(csv_path)
+    cell_state = pd.read_csv(csv_path)
+    value_cols = ["mean_fr_hz", "fr_std_hz", "complex_spike_event_rate_hz"]
+    for col in value_cols:
+        cell_state[col] = pd.to_numeric(cell_state.get(col, np.nan), errors="coerce")
+    if "cell_label" not in cell_state.columns:
+        cell_state["cell_label"] = cell_state["cell_folder"].astype(str).map(lambda p: os.path.basename(str(p).rstrip("\\/")) or str(p))
+    state_order = [s for s in ["anst", "awake", "motor", "rest"] if s in set(cell_state["brain_state"].astype(str))]
+    specs = [
+        ("mean_fr_hz", "mean FR (Hz)"),
+        ("fr_std_hz", "FR std (Hz; 30-Hz FR trace)"),
+        ("complex_spike_event_rate_hz", "complex spike event rate (Hz)"),
+    ]
+    pairwise_by_metric = {}
+    pairwise_tables = []
+    model_tables = []
+    for value_col, _label in specs:
+        pairs, model = _brain_state_property_mixedlm(cell_state, value_col, state_order)
+        pairwise_by_metric[value_col] = pairs
+        pairwise_tables.append(pairs)
+        model_tables.append(model)
+    pairwise_df = pd.concat(pairwise_tables, ignore_index=True) if pairwise_tables else pd.DataFrame()
+    model_df = pd.concat(model_tables, ignore_index=True) if model_tables else pd.DataFrame()
+    pairwise_csv = os.path.join(out_dir, _with_filename_tag("brain_state_property_mixedlm_pairwise_tukey_holm.csv", filename_tag))
+    model_csv = os.path.join(out_dir, _with_filename_tag("brain_state_property_mixedlm_model.csv", filename_tag))
+    pairwise_df.to_csv(pairwise_csv, index=False)
+    model_df.to_csv(model_csv, index=False)
+
+    combined = _brain_state_property_violin_fig(cell_state, specs, state_order, pairwise_by_metric)
+    combined_html = os.path.join(out_dir, _with_filename_tag("brain_state_property_violins.html", filename_tag))
+    combined_svg = os.path.join(out_dir, _with_filename_tag("brain_state_property_violins.svg", filename_tag))
+    combined.write_html(combined_html)
+    _safe_write_svg(combined, combined_svg)
+
+    saved = {"combined_html": combined_html, "combined_svg": combined_svg, "pairwise_csv": pairwise_csv, "model_csv": model_csv}
+    for idx, spec in enumerate(specs, start=1):
+        value_col, _label = spec
+        fig = _brain_state_property_violin_fig(cell_state, [spec], state_order, {value_col: pairwise_by_metric.get(value_col)})
+        stem = f"brain_state_property_violins_subplot{idx:02d}_{value_col}"
+        html = os.path.join(out_dir, _with_filename_tag(stem + ".html", filename_tag))
+        svg = os.path.join(out_dir, _with_filename_tag(stem + ".svg", filename_tag))
+        fig.write_html(html)
+        _safe_write_svg(fig, svg)
+        saved[f"subplot{idx:02d}_html"] = html
+        saved[f"subplot{idx:02d}_svg"] = svg
+    print("[SAVED BRAIN-STATE PROPERTY VIOLINS]", combined_html)
+    print("[SAVED BRAIN-STATE PROPERTY VIOLINS SVG]", combined_svg)
+    print("[SAVED BRAIN-STATE PROPERTY PAIRWISE]", pairwise_csv)
+    return saved
+
+
+def _eventchoss_base_cell_folder(cell_folder):
+    text = str(cell_folder)
+    return text.split("::", 1)[0] if "::" in text else text
+
+
+def _load_chosen_event_counts_by_state(base_dir, state, pipeline):
+    csv_path = os.path.join(
+        base_dir,
+        str(state),
+        str(pipeline),
+        "eventChoss",
+        "cell_by_cell_eventChoss_selected_percent_vs_mean_fr.csv",
+    )
+    cols = ["cell_folder", "brain_state", "pipeline", "n_events_total", "n_events_selected", "selected_percent"]
+    if not os.path.isfile(csv_path):
+        return pd.DataFrame(columns=cols)
+    d = pd.read_csv(csv_path)
+    if "cell_folder" not in d.columns or "n_events_selected" not in d.columns:
+        return pd.DataFrame(columns=cols)
+    d["cell_folder"] = d["cell_folder"].astype(str).map(_eventchoss_base_cell_folder)
+    d["n_events_total"] = pd.to_numeric(d.get("n_events_total", np.nan), errors="coerce").fillna(0.0)
+    d["n_events_selected"] = pd.to_numeric(d["n_events_selected"], errors="coerce").fillna(0.0)
+    out = (
+        d.groupby("cell_folder", as_index=False)[["n_events_total", "n_events_selected"]]
+        .sum()
+        .assign(brain_state=str(state), pipeline=str(pipeline))
+    )
+    out["selected_percent"] = np.where(
+        out["n_events_total"].to_numpy(float) > 0,
+        100.0 * out["n_events_selected"].to_numpy(float) / out["n_events_total"].to_numpy(float),
+        np.nan,
+    )
+    return out[cols]
+
+
+def resave_brain_state_property_violins_chosen_gt1(
+    base_dir=None,
+    property_dir=None,
+    states=("anst", "awake", "motor", "rest"),
+    pipelines=("event_distance", "calcium_threshold"),
+    min_chosen_events=2,
+    min_selected_percent=None,
+):
+    if base_dir is None:
+        base_dir = POP_SUMMARY_DIR
+    if property_dir is None:
+        property_dir = os.path.join(POP_SUMMARY_DIR, "brain_state_properties")
+    cell_csv = os.path.join(property_dir, "brain_state_cellavg_properties.csv")
+    if not os.path.isfile(cell_csv):
+        raise FileNotFoundError(cell_csv)
+    cell_state_all = pd.read_csv(cell_csv)
+    cell_state_all["brain_state"] = cell_state_all["brain_state"].astype(str).str.lower().str.strip()
+    cell_state_all["cell_folder"] = cell_state_all["cell_folder"].astype(str).map(_eventchoss_base_cell_folder)
+    if "cell_label" not in cell_state_all.columns:
+        cell_state_all["cell_label"] = cell_state_all["cell_folder"].astype(str).map(lambda p: os.path.basename(str(p).rstrip("\\/")) or str(p))
+    value_cols = ["mean_fr_hz", "fr_std_hz", "complex_spike_event_rate_hz"]
+    for col in value_cols:
+        cell_state_all[col] = pd.to_numeric(cell_state_all.get(col, np.nan), errors="coerce")
+
+    specs = [
+        ("mean_fr_hz", "mean FR (Hz)"),
+        ("fr_std_hz", "FR std (Hz; 30-Hz FR trace)"),
+        ("complex_spike_event_rate_hz", "complex spike event rate (Hz)"),
+    ]
+    saved = {}
+    for pipeline in pipelines:
+        count_tables = [_load_chosen_event_counts_by_state(base_dir, state, pipeline) for state in states]
+        counts = pd.concat(count_tables, ignore_index=True) if count_tables else pd.DataFrame()
+        counts["n_events_selected"] = pd.to_numeric(counts.get("n_events_selected", np.nan), errors="coerce").fillna(0.0)
+        counts["selected_percent"] = pd.to_numeric(counts.get("selected_percent", np.nan), errors="coerce")
+        if min_selected_percent is None:
+            keep = counts[counts["n_events_selected"] >= float(min_chosen_events)].copy()
+            tag = f"chosen_gt{int(min_chosen_events - 1)}_{pipeline}"
+            print_label = f"CHOSEN>{int(min_chosen_events - 1)}"
+        else:
+            keep = counts[counts["selected_percent"] > float(min_selected_percent)].copy()
+            tag = f"chosen_percent_gt{str(float(min_selected_percent)).replace('.', 'p')}_{pipeline}"
+            print_label = f"CHOSEN_PERCENT>{float(min_selected_percent):g}"
+        filtered = cell_state_all.merge(
+            keep[["cell_folder", "brain_state", "pipeline", "n_events_selected", "selected_percent"]],
+            on=["cell_folder", "brain_state"],
+            how="inner",
+        )
+        filtered_csv = os.path.join(property_dir, f"brain_state_cellavg_properties_{tag}.csv")
+        filtered.to_csv(filtered_csv, index=False)
+        state_order = [s for s in ["anst", "awake", "motor", "rest"] if s in set(filtered["brain_state"].astype(str))]
+        if len(filtered) == 0 or len(state_order) == 0:
+            saved[f"{pipeline}_filtered_csv"] = filtered_csv
+            continue
+
+        pairwise_by_metric = {}
+        pairwise_tables = []
+        model_tables = []
+        for value_col, _label in specs:
+            pairs, model = _brain_state_property_mixedlm(filtered, value_col, state_order)
+            pairwise_by_metric[value_col] = pairs
+            pairwise_tables.append(pairs)
+            model_tables.append(model)
+        pairwise_df = pd.concat(pairwise_tables, ignore_index=True) if pairwise_tables else pd.DataFrame()
+        model_df = pd.concat(model_tables, ignore_index=True) if model_tables else pd.DataFrame()
+        pairwise_csv = os.path.join(property_dir, f"brain_state_property_mixedlm_pairwise_tukey_holm_{tag}.csv")
+        model_csv = os.path.join(property_dir, f"brain_state_property_mixedlm_model_{tag}.csv")
+        pairwise_df.to_csv(pairwise_csv, index=False)
+        model_df.to_csv(model_csv, index=False)
+
+        combined = _brain_state_property_violin_fig(filtered, specs, state_order, pairwise_by_metric)
+        combined_html = os.path.join(property_dir, f"brain_state_property_violins_{tag}.html")
+        combined_svg = os.path.join(property_dir, f"brain_state_property_violins_{tag}.svg")
+        combined.write_html(combined_html)
+        _safe_write_svg(combined, combined_svg)
+        saved[f"{pipeline}_filtered_csv"] = filtered_csv
+        saved[f"{pipeline}_combined_html"] = combined_html
+        saved[f"{pipeline}_combined_svg"] = combined_svg
+        saved[f"{pipeline}_pairwise_csv"] = pairwise_csv
+        saved[f"{pipeline}_model_csv"] = model_csv
+
+        for idx, spec in enumerate(specs, start=1):
+            value_col, _label = spec
+            fig = _brain_state_property_violin_fig(filtered, [spec], state_order, {value_col: pairwise_by_metric.get(value_col)})
+            stem = f"brain_state_property_violins_{tag}_subplot{idx:02d}_{value_col}"
+            html = os.path.join(property_dir, stem + ".html")
+            svg = os.path.join(property_dir, stem + ".svg")
+            fig.write_html(html)
+            _safe_write_svg(fig, svg)
+            saved[f"{pipeline}_subplot{idx:02d}_html"] = html
+            saved[f"{pipeline}_subplot{idx:02d}_svg"] = svg
+        print(f"[SAVED BRAIN-STATE PROPERTY VIOLINS {print_label} | {pipeline}]", combined_html)
+    return saved
+
+
+def _plot_cellavg_amp_vs_spikes_from_cellavg_df(
+    cellavg_df,
+    save_html,
+    save_svg,
+    y_label="cell-mean calcium amplitude (z-score)",
+    show_fit_annotation=False,
+    show_legend=False,
+    show_corr_stats=False,
+):
+    g = cellavg_df.copy()
+    needed = {"cellavg_group_id", "cellavg_group_label", "event_type", "n_bin", "cell_mean_amp"}
+    if not needed.issubset(g.columns):
+        missing = sorted(needed.difference(g.columns))
+        raise ValueError(f"Missing columns in cellavg dataframe: {missing}")
+    g["n_bin"] = pd.to_numeric(g["n_bin"], errors="coerce")
+    g["cell_mean_amp"] = pd.to_numeric(g["cell_mean_amp"], errors="coerce")
+    g = g[np.isfinite(g["n_bin"]) & np.isfinite(g["cell_mean_amp"])].copy()
+    if len(g) == 0:
+        return None
+    g["n_bin"] = g["n_bin"].astype(int).clip(lower=1, upper=6)
+    fig = go.Figure()
+    type_offset = {"simple": -0.13, "complex": 0.13, "plateau": 0.31}
+    ann_tag = {"simple": "S", "complex": "C", "plateau": "P"}
+    ann = []
+    fit_ann_y = {"simple": 0.99, "complex": 0.93}
+    for et in ("simple", "complex", "plateau"):
+        colr = PLOT_TYPE_COLOR.get(et, "black")
+        sub = g[g["event_type"].astype(str) == et].copy()
+        if len(sub) == 0:
+            continue
+        for nb in [1, 2, 3, 4, 5, 6]:
+            subn = sub[sub["n_bin"].astype(int) == int(nb)].copy()
+            if len(subn) == 0:
+                continue
+            x0 = float(nb) + float(type_offset.get(et, 0.0))
+            y = subn["cell_mean_amp"].to_numpy(float)
+            y = y[np.isfinite(y)]
+            if y.size == 0:
+                continue
+            fig.add_trace(
+                go.Violin(
+                    x=np.full(y.size, x0),
+                    y=y,
+                    points=False,
+                    line=dict(color=colr, width=1),
+                    fillcolor=colr,
+                    opacity=0.18,
+                    width=0.52,
+                    showlegend=False,
+                    hoverinfo="skip",
+                )
+            )
+            xs, ys, txt = [], [], []
+            for _, r in subn.iterrows():
+                rng = np.random.default_rng(abs(hash((str(r["cellavg_group_id"]), et, int(nb)))) % (2**32))
+                xs.append(x0 + float(rng.uniform(-0.11, 0.11)))
+                ys.append(float(r["cell_mean_amp"]))
+                txt.append(f"{r['cellavg_group_label']}<br>type={et}<br>n={'6+' if nb == 6 else nb}")
+            fig.add_trace(
+                go.Scatter(
+                    x=xs,
+                    y=ys,
+                    mode="markers",
+                    marker=dict(symbol="circle-open", color=colr, size=7, line=dict(color=colr, width=1)),
+                    name=et,
+                    legendgroup=et,
+                    showlegend=(bool(show_legend) and nb == 1),
+                    hovertemplate="%{text}<br>cell mean amp=%{y:.3f}<extra></extra>",
+                    text=txt,
+                )
+            )
+            m = float(np.nanmean(y))
+            edge_color = "white" if et == "simple" else "black"
+            fig.add_trace(
+                go.Scatter(
+                    x=[x0 - 0.16, x0 + 0.16],
+                    y=[m, m],
+                    mode="lines",
+                    line=dict(color=edge_color, width=(6 if et == "simple" else 5.5)),
+                    showlegend=False,
+                    hoverinfo="skip",
+                )
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=[x0 - 0.16, x0 + 0.16],
+                    y=[m, m],
+                    mode="lines",
+                    line=dict(color=("black" if et == "simple" else colr), width=2.8),
+                    showlegend=False,
+                    hovertemplate=f"type={et}<br>n={'6+' if nb == 6 else nb}<br>mean={m:.3f}<extra></extra>",
+                )
+            )
+        if et in ("simple", "complex"):
+            xf = sub["n_bin"].to_numpy(float)
+            yf = sub["cell_mean_amp"].to_numpy(float)
+            ok = np.isfinite(xf) & np.isfinite(yf)
+            xf, yf = xf[ok], yf[ok]
+            if xf.size >= 2 and np.unique(xf).size >= 2:
+                try:
+                    coef = np.polyfit(xf, yf, 1)
+                    x_line = np.linspace(float(np.nanmin(xf)), float(np.nanmax(xf)), 100)
+                    y_line = np.polyval(coef, x_line)
+                    y_hat = np.polyval(coef, xf)
+                    sse = float(np.nansum((yf - y_hat) ** 2))
+                    sst = float(np.nansum((yf - np.nanmean(yf)) ** 2))
+                    r2 = float(1.0 - sse / sst) if sst > 1e-12 else np.nan
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x_line + float(type_offset.get(et, 0.0)),
+                            y=y_line,
+                            mode="lines",
+                            line=dict(color=("black" if et == "simple" else colr), width=2.4),
+                            name=f"{et} cell-mean fit",
+                            legendgroup=et,
+                            showlegend=bool(show_legend),
+                            hovertemplate=f"{et} fit<br>slope={float(coef[0]):.3f}<br>intercept={float(coef[1]):.3f}<br>R²={r2:.3f}<extra></extra>",
+                        )
+                    )
+                    r_stat, p_stat = _pearson_r_p_local(xf, yf)
+                    stat_text = f", r={r_stat:.2f}, {_p_text(p_stat)} {_p_to_stars(p_stat)}" if np.isfinite(r_stat) else ""
+                    ann.append(
+                        dict(
+                            x=0.01,
+                            y=float(fit_ann_y[et]),
+                            xref="paper",
+                            yref="paper",
+                            text=f"{ann_tag[et]} fit: y={float(coef[0]):.2f}x+{float(coef[1]):.2f}, R2={r2:.2f}{stat_text}",
+                            showarrow=False,
+                            xanchor="left",
+                            yanchor="top",
+                            font=dict(size=9, color=colr),
+                        )
+                    )
+                except Exception:
+                    pass
+    fig.update_layout(
+        template="simple_white",
+        width=int(SQUARE_PANEL_PX + PANEL_MARGIN_L_PX + 26),
+        height=int(SQUARE_PANEL_PX + 30 + PANEL_MARGIN_B_PX),
+        title="",
+        margin=dict(l=PANEL_MARGIN_L_PX, r=26, t=30, b=PANEL_MARGIN_B_PX),
+        annotations=(ann if (bool(show_fit_annotation) or bool(show_corr_stats)) else []),
+        showlegend=bool(show_legend),
+        xaxis=dict(
+            title="# spikes in event",
+            tickmode="array",
+            tickvals=[0, 1, 2, 3, 4, 5, 6],
+            ticktext=["0", "1", "2", "3", "4", "5", "6+"],
+            tickangle=0,
+            range=[0, 6.65],
+        ),
+        yaxis=dict(title=str(y_label), tickmode="linear", tick0=0, dtick=1),
+    )
+    _apply_bold_axis_fonts(fig, tick_size=22, title_size=24)
+    _apply_summary_zscore_subplot_export_style(fig)
+    fig.write_html(save_html)
+    _safe_write_svg(fig, save_svg)
+    return fig
+
+
+def resave_brain_state_cellavg_spikecount_zscore_plots(base_dir=None, states=("anst", "awake", "motor", "rest"), pipelines=("event_distance", "calcium_threshold")):
+    if base_dir is None:
+        base_dir = POP_SUMMARY_DIR
+    saved = []
+    for state in states:
+        for pipeline in pipelines:
+            out_dir = os.path.join(base_dir, str(state), str(pipeline))
+            csv_path = os.path.join(out_dir, "cellavg_amp_vs_spikecount_zscore_lmm_input_cellavg.csv")
+            if not os.path.isfile(csv_path):
+                continue
+            cellavg_df = pd.read_csv(csv_path)
+            for suffix, show_ann, show_corr in (
+                ("cellavg_amp_vs_spikecount_zscore", False, False),
+                ("cellavg_amp_vs_spikecount_zscore_stats", True, True),
+            ):
+                html = os.path.join(out_dir, suffix + ".html")
+                svg = os.path.join(out_dir, suffix + ".svg")
+                _plot_cellavg_amp_vs_spikes_from_cellavg_df(
+                    cellavg_df,
+                    save_html=html,
+                    save_svg=svg,
+                    y_label="cell-mean calcium amplitude (z-score)",
+                    show_fit_annotation=show_ann,
+                    show_legend=False,
+                    show_corr_stats=show_corr,
+                )
+                saved.append({"state": state, "pipeline": pipeline, "file": html})
+                saved.append({"state": state, "pipeline": pipeline, "file": svg})
+                print("[SAVED CELLAVG SPIKECOUNT]", svg)
+    return pd.DataFrame(saved)
+
+
+def resave_event_choss_selected_percent_vs_mean_fr_by_brain_state(
+    base_dir=None,
+    out_dir=None,
+    states=("anst", "awake", "motor", "rest"),
+    pipelines=("event_distance", "calcium_threshold"),
+):
+    if base_dir is None:
+        base_dir = POP_SUMMARY_DIR
+    if out_dir is None:
+        out_dir = os.path.join(POP_SUMMARY_DIR, "brain_state_properties")
+    os.makedirs(out_dir, exist_ok=True)
+    state_colors = {
+        "anst": "#1f77b4",
+        "awake": "#2ca02c",
+        "motor": "#ff7f0e",
+        "rest": "#9467bd",
+    }
+    state_names = {
+        "anst": "anesthetized",
+        "awake": "awake",
+        "motor": "motor",
+        "rest": "rest",
+    }
+
+    def _brain_state_lookup_from_db():
+        lookup = {}
+        for db_path in (
+            r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\PyrAll.csv",
+            r"Z:\Adam-Lab-Shared\Data\Michal_Rubin\Dendrites\PyrLowFR.csv",
+        ):
+            try:
+                db = pd.read_csv(db_path)
+                if "Link" not in db.columns or "brainState" not in db.columns:
+                    continue
+                for _, row in db.dropna(subset=["Link"]).iterrows():
+                    key = str(row.get("Link", "")).strip().replace("/", "\\").lower()
+                    state_val = str(row.get("brainState", "")).strip().lower()
+                    if key and state_val and state_val != "nan":
+                        lookup[key] = state_val
+            except Exception:
+                pass
+        return lookup
+
+    brain_state_lookup = _brain_state_lookup_from_db()
+
+    def _infer_eventchoss_brain_state(cell_folder):
+        text = str(cell_folder).strip()
+        base = _eventchoss_base_cell_folder(text)
+        suffix = text.split("::", 1)[1].lower() if "::" in text else ""
+        if re.fullmatch(r"m\d+", suffix):
+            return "motor"
+        if re.fullmatch(r"r\d+", suffix):
+            return "rest"
+        state_val = brain_state_lookup.get(base.replace("/", "\\").lower(), "")
+        if state_val in {"anst", "awake", "motor", "rest"}:
+            return state_val
+        low = base.replace("/", "\\").lower()
+        if "motor" in low:
+            return "motor"
+        if "awake" in low:
+            return "awake"
+        if "anst" in low or "anest" in low or "-ans" in low:
+            return "anst"
+        return "unknown"
+
+    saved = {}
+    for pipeline in pipelines:
+        root_csv = os.path.join(
+            base_dir,
+            str(pipeline),
+            "eventChoss",
+            "cell_by_cell_eventChoss_selected_percent_vs_mean_fr.csv",
+        )
+        if os.path.isfile(root_csv):
+            plot_df = pd.read_csv(root_csv)
+            if not {"cell_folder", "mean_fr_hz", "selected_percent"}.issubset(plot_df.columns):
+                continue
+            plot_df = plot_df.copy()
+            plot_df["brain_state"] = plot_df["cell_folder"].astype(str).map(_infer_eventchoss_brain_state)
+            plot_df["pipeline"] = str(pipeline)
+            plot_df["base_cell_folder"] = plot_df["cell_folder"].astype(str).map(_eventchoss_base_cell_folder)
+            plot_df["source_csv"] = root_csv
+        else:
+            rows = []
+            for state in states:
+                csv_path = os.path.join(
+                    base_dir,
+                    str(state),
+                    str(pipeline),
+                    "eventChoss",
+                    "cell_by_cell_eventChoss_selected_percent_vs_mean_fr.csv",
+                )
+                if not os.path.isfile(csv_path):
+                    continue
+                d = pd.read_csv(csv_path)
+                if not {"cell_folder", "mean_fr_hz", "selected_percent"}.issubset(d.columns):
+                    continue
+                d = d.copy()
+                d["brain_state"] = str(state)
+                d["pipeline"] = str(pipeline)
+                d["base_cell_folder"] = d["cell_folder"].astype(str).map(_eventchoss_base_cell_folder)
+                d["source_csv"] = csv_path
+                rows.append(d)
+            if not rows:
+                continue
+            plot_df = pd.concat(rows, ignore_index=True)
+        plot_df["mean_fr_hz"] = pd.to_numeric(plot_df["mean_fr_hz"], errors="coerce")
+        plot_df["selected_percent"] = pd.to_numeric(plot_df["selected_percent"], errors="coerce")
+        if "n_events_selected" in plot_df.columns:
+            plot_df["n_events_selected"] = pd.to_numeric(plot_df["n_events_selected"], errors="coerce")
+        if "n_events_total" in plot_df.columns:
+            plot_df["n_events_total"] = pd.to_numeric(plot_df["n_events_total"], errors="coerce")
+        plot_df = plot_df[np.isfinite(plot_df["mean_fr_hz"]) & np.isfinite(plot_df["selected_percent"])].copy()
+        if len(plot_df) == 0:
+            continue
+        out_csv = os.path.join(out_dir, f"eventChoss_selected_percent_vs_mean_fr_by_brain_state_{pipeline}.csv")
+        plot_df.to_csv(out_csv, index=False)
+
+        fig = go.Figure()
+        for state in states:
+            sub = plot_df[plot_df["brain_state"].astype(str) == str(state)].copy()
+            if len(sub) == 0:
+                continue
+            hover = (
+                sub["cell_folder"].astype(str)
+                + "<br>brain state=" + state_names.get(str(state), str(state))
+                + "<br>selected events=" + sub.get("n_events_selected", pd.Series([""] * len(sub), index=sub.index)).astype(str)
+                + "<br>total events=" + sub.get("n_events_total", pd.Series([""] * len(sub), index=sub.index)).astype(str)
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=sub["mean_fr_hz"],
+                    y=sub["selected_percent"],
+                    mode="markers",
+                    name=state_names.get(str(state), str(state)),
+                    marker=dict(
+                        size=8,
+                        opacity=0.82,
+                        color=state_colors.get(str(state), "#777777"),
+                        line=dict(color="rgba(0,0,0,0.45)", width=0.6),
+                    ),
+                    text=hover,
+                    hovertemplate="%{text}<br>mean FR=%{x:.4g} Hz<br>chosen=%{y:.3g}%<extra></extra>",
+                )
+            )
+        x = plot_df["mean_fr_hz"].to_numpy(float)
+        y = plot_df["selected_percent"].to_numpy(float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        if int(np.sum(ok)) >= 3 and float(np.nanstd(x[ok])) > 0:
+            coef = np.polyfit(x[ok], y[ok], 1)
+            xs = np.linspace(float(np.nanmin(x[ok])), float(np.nanmax(x[ok])), 100)
+            ys = np.polyval(coef, xs)
+            fig.add_trace(
+                go.Scatter(
+                    x=xs,
+                    y=ys,
+                    mode="lines",
+                    name="linear fit",
+                    showlegend=False,
+                    line=dict(color="black", width=1.6),
+                    hoverinfo="skip",
+                )
+            )
+            r_val, p_val = _pearson_r_p_local(x[ok], y[ok])
+            fig.add_annotation(
+                x=0.98,
+                y=0.04,
+                xref="paper",
+                yref="paper",
+                text=f"r={r_val:.3g}<br>{_p_text(p_val)}",
+                showarrow=False,
+                xanchor="right",
+                yanchor="bottom",
+                font=dict(family="Arial", size=12, color="black"),
+            )
+        fig.update_layout(
+            template="simple_white",
+            title="",
+            width=720,
+            height=560,
+            font=dict(family="Arial", size=15),
+            margin=dict(l=85, r=35, t=35, b=80),
+            legend=dict(title_text="brain state", x=1.02, y=1.0, xanchor="left", yanchor="top"),
+        )
+        fig.update_xaxes(title_text="Mean FR (Hz)", showline=True, linecolor="black", ticks="outside", showgrid=False)
+        fig.update_yaxes(title_text="Chosen events (%)", showline=True, linecolor="black", ticks="outside", showgrid=False)
+        out_html = os.path.join(out_dir, f"eventChoss_selected_percent_vs_mean_fr_by_brain_state_{pipeline}.html")
+        out_svg = os.path.join(out_dir, f"eventChoss_selected_percent_vs_mean_fr_by_brain_state_{pipeline}.svg")
+        fig.write_html(out_html)
+        _safe_write_svg(fig, out_svg)
+        saved[f"{pipeline}_csv"] = out_csv
+        saved[f"{pipeline}_html"] = out_html
+        saved[f"{pipeline}_svg"] = out_svg
+        print(f"[SAVED EVENTCHOSS SELECTED% VS MEAN FR | {pipeline}]", out_html)
+    return saved
+
+
 def _remove_plotly_colorbars(fig):
     """Disable accidental marker/coloraxis colorbars before saved subplot export."""
     try:
@@ -1255,7 +2063,15 @@ def _make_cell_trace_label(cell_folder, suffix):
     return f"{base} | {suffix}"
 
 
-def _events_to_analysis_df(events, trace_vol, cell_folder, suffix, pipeline_name, brain_state):
+def _biological_cell_id_from_db_row(row, cell_folder):
+    # A cell is identified by its complete path (mouse/date/FOV/cell). Metadata
+    # columns are not reliable enough to merge distinct FOVs or recording dates.
+    return os.path.normcase(os.path.normpath(str(cell_folder).strip()))
+
+
+def _events_to_analysis_df(
+    events, trace_vol, cell_folder, suffix, pipeline_name, brain_state, biological_cell_id=None
+):
     rows = []
     cid = _make_cell_trace_id(cell_folder, suffix)
     clabel = _make_cell_trace_label(cell_folder, suffix)
@@ -1266,6 +2082,7 @@ def _events_to_analysis_df(events, trace_vol, cell_folder, suffix, pipeline_name
             {
                 "selection_pipeline": pipeline_name,
                 "cell_folder": cell_folder,
+                "biological_cell_id": str(biological_cell_id or cell_folder),
                 "suffix": suffix,
                 "cell_trace_id": cid,
                 "cell_trace_label": clabel,
@@ -1807,13 +2624,25 @@ def _plot_all_cells_grid(
         all_trace_meta = []
     if (all_df is None or len(all_df) == 0) and len(all_trace_meta) == 0:
         return
-    if len(all_trace_meta) > 0:
-        ids = [t["cell_trace_id"] for t in all_trace_meta]
-        label_by_id = {t["cell_trace_id"]: t["cell_trace_label"] for t in all_trace_meta}
-    else:
-        ids = sorted(all_df["cell_trace_id"].unique().tolist())
+    use_biological_id = (
+        "biological_cell_id" in all_df.columns
+        and all_df["biological_cell_id"].astype(str).str.strip().ne("").any()
+    )
+    group_col = "biological_cell_id" if use_biological_id else "cell_trace_id"
+    if len(all_trace_meta) > 0 and all(group_col in t for t in all_trace_meta):
+        ids = list(dict.fromkeys(str(t[group_col]) for t in all_trace_meta))
         label_by_id = {
-            cid: str(all_df[all_df["cell_trace_id"] == cid]["cell_trace_label"].iloc[0]) for cid in ids
+            str(t[group_col]): str(t.get("biological_cell_id", t.get("cell_trace_label", t[group_col])))
+            for t in all_trace_meta
+        }
+    else:
+        ids = sorted(all_df[group_col].astype(str).unique().tolist())
+        label_by_id = {
+            cid: (
+                cid if use_biological_id
+                else str(all_df[all_df[group_col].astype(str) == cid]["cell_trace_label"].iloc[0])
+            )
+            for cid in ids
         }
     n = len(ids)
     ncols = 6
@@ -1855,7 +2684,7 @@ def _plot_all_cells_grid(
     for i, cid in enumerate(ids):
         r = i // ncols + 1
         c = i % ncols + 1
-        sub = all_df[all_df["cell_trace_id"] == cid].copy()
+        sub = all_df[all_df[group_col].astype(str) == str(cid)].copy()
         if mode == "spike":
             _add_peak_vs_spike_subplot(
                 fig,
@@ -1917,7 +2746,7 @@ def _plot_all_cells_grid(
         for i, cid in enumerate(ids):
             r = i // ncols + 1
             c = i % ncols + 1
-            sub = all_df[all_df["cell_trace_id"] == cid]
+            sub = all_df[all_df[group_col].astype(str) == str(cid)]
             row0 = sub.iloc[0] if len(sub) > 0 else None
             map_rows.append(
                 {
@@ -1925,6 +2754,7 @@ def _plot_all_cells_grid(
                     "row": int(r),
                     "col": int(c),
                     "cell_trace_id": str(cid),
+                    "grouping_column": str(group_col),
                     "cell_trace_label": str(label_by_id.get(cid, cid)),
                     "cell_path": ("" if row0 is None else str(row0.get("cell_path", ""))),
                     "suffix": ("" if row0 is None else str(row0.get("suffix", ""))),
@@ -1966,6 +2796,234 @@ def _cohens_d_complex_minus_simple(simple_values, complex_values):
     return float((np.mean(complex_values) - np.mean(simple_values)) / np.sqrt(pooled_var))
 
 
+def _simple_complex_cv_predictions(work, random_state=SIMPLE_COMPLEX_RANDOM_STATE):
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    x_all = work[["x", "y"]].to_numpy(float)
+    y_all = (work["event_type"].astype(str) == "complex").to_numpy(int)
+    groups = work["group"].to_numpy(str)
+    pred = np.full(len(work), np.nan, dtype=float)
+    n_valid_folds = 0
+    n_failed_folds = 0
+    for held_out_group in pd.unique(groups):
+        test = groups == held_out_group
+        train = ~test
+        if np.unique(y_all[train]).size < 2:
+            n_failed_folds += 1
+            continue
+        model = make_pipeline(
+            StandardScaler(),
+            LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000, random_state=random_state),
+        )
+        model.fit(x_all[train], y_all[train])
+        pred[test] = model.predict_proba(x_all[test])[:, 1]
+        n_valid_folds += 1
+    return y_all, groups, pred, n_valid_folds, n_failed_folds
+
+
+def _auc_from_labels_and_scores(y_true, score):
+    from sklearn.metrics import roc_auc_score
+
+    y_true = np.asarray(y_true, dtype=int)
+    score = np.asarray(score, dtype=float)
+    ok = np.isfinite(score)
+    if int(np.sum(ok)) < 2 or np.unique(y_true[ok]).size < 2:
+        return np.nan
+    return float(roc_auc_score(y_true[ok], score[ok]))
+
+
+def _balanced_accuracy_from_scores(y_true, score):
+    from sklearn.metrics import balanced_accuracy_score
+
+    y_true = np.asarray(y_true, dtype=int)
+    score = np.asarray(score, dtype=float)
+    ok = np.isfinite(score)
+    if int(np.sum(ok)) < 2 or np.unique(y_true[ok]).size < 2:
+        return np.nan
+    return float(balanced_accuracy_score(y_true[ok], (score[ok] >= 0.5).astype(int)))
+
+
+def _bootstrap_grouped_auc_ci(y_true, score, groups, n_boot=SIMPLE_COMPLEX_BOOTSTRAP_N, random_state=SIMPLE_COMPLEX_RANDOM_STATE):
+    rng = np.random.default_rng(int(random_state))
+    y_true = np.asarray(y_true, dtype=int)
+    score = np.asarray(score, dtype=float)
+    groups = np.asarray(groups, dtype=str)
+    ok = np.isfinite(score)
+    y_true = y_true[ok]
+    score = score[ok]
+    groups = groups[ok]
+    unique_groups = pd.unique(groups)
+    aucs = []
+    for _ in range(int(n_boot)):
+        sampled_groups = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        idx = np.concatenate([np.flatnonzero(groups == g) for g in sampled_groups])
+        auc = _auc_from_labels_and_scores(y_true[idx], score[idx])
+        if np.isfinite(auc):
+            aucs.append(float(auc))
+    if len(aucs) == 0:
+        return np.nan, np.nan, 0
+    return float(np.percentile(aucs, 2.5)), float(np.percentile(aucs, 97.5)), int(len(aucs))
+
+
+def _permute_labels_preserving_nesting(y_true, groups, rng):
+    y_true = np.asarray(y_true, dtype=int)
+    groups = np.asarray(groups, dtype=str)
+    y_perm = y_true.copy()
+    unique_groups = pd.unique(groups)
+    mixed_groups = [g for g in unique_groups if np.unique(y_true[groups == g]).size == 2]
+    if len(mixed_groups) > 0:
+        for g in mixed_groups:
+            idx = np.flatnonzero(groups == g)
+            y_perm[idx] = rng.permutation(y_perm[idx])
+        return y_perm, "within_group_for_mixed_groups; one_class_groups_unchanged"
+
+    group_labels = np.asarray([y_true[np.flatnonzero(groups == g)[0]] for g in unique_groups], dtype=int)
+    permuted_group_labels = rng.permutation(group_labels)
+    for g, label in zip(unique_groups, permuted_group_labels):
+        y_perm[groups == g] = int(label)
+    return y_perm, "whole_group_label_shuffle"
+
+
+def _cv_auc_label_permutation_p(work, observed_auc, n_perm=SIMPLE_COMPLEX_PERMUTATION_N, random_state=SIMPLE_COMPLEX_RANDOM_STATE):
+    if not np.isfinite(observed_auc):
+        return np.nan, 0, ""
+    rng = np.random.default_rng(int(random_state) + 17)
+    original_event_type = work["event_type"].astype(str).to_numpy()
+    y_true = (original_event_type == "complex").astype(int)
+    groups = work["group"].to_numpy(str)
+    null_auc = []
+    scheme = ""
+    for _ in range(int(n_perm)):
+        y_perm, scheme = _permute_labels_preserving_nesting(y_true, groups, rng)
+        perm_work = work.copy()
+        perm_work["event_type"] = np.where(y_perm == 1, "complex", "simple")
+        try:
+            yp, _gp, pred, _valid_folds, _failed_folds = _simple_complex_cv_predictions(perm_work)
+            auc = _auc_from_labels_and_scores(yp, pred)
+        except Exception:
+            auc = np.nan
+        if np.isfinite(auc):
+            null_auc.append(float(auc))
+    if len(null_auc) == 0:
+        return np.nan, 0, scheme
+    p_value = (1.0 + float(np.sum(np.asarray(null_auc) >= float(observed_auc)))) / (1.0 + float(len(null_auc)))
+    return float(p_value), int(len(null_auc)), scheme
+
+
+def _pseudo_f_centroid(xy, labels):
+    xy = np.asarray(xy, dtype=float)
+    labels = np.asarray(labels, dtype=int)
+    ok = np.all(np.isfinite(xy), axis=1)
+    xy = xy[ok]
+    labels = labels[ok]
+    classes = np.unique(labels)
+    if xy.shape[0] < 3 or classes.size < 2:
+        return np.nan
+    grand = np.mean(xy, axis=0)
+    tss = float(np.sum((xy - grand) ** 2))
+    wss = 0.0
+    for cls in classes:
+        sub = xy[labels == cls]
+        if len(sub) == 0:
+            continue
+        center = np.mean(sub, axis=0)
+        wss += float(np.sum((sub - center) ** 2))
+    bss = tss - wss
+    df_between = float(classes.size - 1)
+    df_within = float(xy.shape[0] - classes.size)
+    if df_within <= 0 or wss <= 0:
+        return np.nan
+    return float((bss / df_between) / (wss / df_within))
+
+
+def _pseudo_f_dispersion(xy, labels):
+    xy = np.asarray(xy, dtype=float)
+    labels = np.asarray(labels, dtype=int)
+    ok = np.all(np.isfinite(xy), axis=1)
+    xy = xy[ok]
+    labels = labels[ok]
+    classes = np.unique(labels)
+    if xy.shape[0] < 3 or classes.size < 2:
+        return np.nan
+    distances = np.full(xy.shape[0], np.nan, dtype=float)
+    for cls in classes:
+        idx = labels == cls
+        center = np.mean(xy[idx], axis=0)
+        distances[idx] = np.sqrt(np.sum((xy[idx] - center) ** 2, axis=1))
+    return _pseudo_f_centroid(distances[:, None], labels)
+
+
+def _nested_permutation_p_for_geometry(xy, labels, groups, stat_fn, n_perm=SIMPLE_COMPLEX_PERMUTATION_N, random_state=SIMPLE_COMPLEX_RANDOM_STATE):
+    observed = stat_fn(xy, labels)
+    if not np.isfinite(observed):
+        return observed, np.nan, 0
+    rng = np.random.default_rng(int(random_state) + 31)
+    null_vals = []
+    for _ in range(int(n_perm)):
+        perm_labels, _scheme = _permute_labels_preserving_nesting(labels, groups, rng)
+        val = stat_fn(xy, perm_labels)
+        if np.isfinite(val):
+            null_vals.append(float(val))
+    if len(null_vals) == 0:
+        return float(observed), np.nan, 0
+    p_value = (1.0 + float(np.sum(np.asarray(null_vals) >= float(observed)))) / (1.0 + float(len(null_vals)))
+    return float(observed), float(p_value), int(len(null_vals))
+
+
+def _calcium_only_unsupervised_label_agreement(work, y_col, random_state=SIMPLE_COMPLEX_RANDOM_STATE):
+    """Cluster calcium-only event features into two groups and compare with voltage labels."""
+    out = {
+        "unsupervised_calcium_clustering_method": "exploratory KMeans(n_clusters=2) on calcium-only features; compared to voltage labels with ARI/AMI",
+        "unsupervised_calcium_feature_columns": "",
+        "unsupervised_calcium_n_events": 0,
+        "unsupervised_calcium_adjusted_rand_index": np.nan,
+        "unsupervised_calcium_adjusted_mutual_info": np.nan,
+        "unsupervised_calcium_status": "not_run",
+    }
+    if work is None or len(work) == 0:
+        out["unsupervised_calcium_status"] = "empty_input"
+        return out
+    calcium_cols = []
+    for col in [str(y_col), "amp_local_z", "peak_global_dff"]:
+        if col in work.columns and col not in calcium_cols:
+            calcium_cols.append(col)
+    if len(calcium_cols) == 0:
+        out["unsupervised_calcium_status"] = "missing_calcium_feature_columns"
+        return out
+    feature_df = work[calcium_cols].apply(pd.to_numeric, errors="coerce")
+    labels = (work["event_type"].astype(str).str.lower().str.strip() == "complex").to_numpy(int)
+    ok = np.all(np.isfinite(feature_df.to_numpy(float)), axis=1) & np.isfinite(labels)
+    if int(np.sum(ok)) < 4 or np.unique(labels[ok]).size < 2:
+        out["unsupervised_calcium_feature_columns"] = ",".join(calcium_cols)
+        out["unsupervised_calcium_n_events"] = int(np.sum(ok))
+        out["unsupervised_calcium_status"] = "insufficient_events_or_labels"
+        return out
+    try:
+        from sklearn.cluster import KMeans
+        from sklearn.metrics import adjusted_mutual_info_score, adjusted_rand_score
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+
+        model = make_pipeline(
+            StandardScaler(),
+            KMeans(n_clusters=2, n_init=50, random_state=int(random_state)),
+        )
+        cluster_labels = model.fit_predict(feature_df.loc[ok, calcium_cols].to_numpy(float))
+        true_labels = labels[ok]
+        out["unsupervised_calcium_feature_columns"] = ",".join(calcium_cols)
+        out["unsupervised_calcium_n_events"] = int(np.sum(ok))
+        out["unsupervised_calcium_adjusted_rand_index"] = float(adjusted_rand_score(true_labels, cluster_labels))
+        out["unsupervised_calcium_adjusted_mutual_info"] = float(adjusted_mutual_info_score(true_labels, cluster_labels))
+        out["unsupervised_calcium_status"] = "ok"
+    except Exception as exc:
+        out["unsupervised_calcium_feature_columns"] = ",".join(calcium_cols)
+        out["unsupervised_calcium_n_events"] = int(np.sum(ok))
+        out["unsupervised_calcium_status"] = f"failed:{type(exc).__name__}:{exc}"
+    return out
+
+
 def _simple_complex_grouped_separation_metrics(df, x_col, y_col, panel_name):
     """Quantify simple/complex scatter separation without event-within-cell leakage.
 
@@ -1981,74 +3039,153 @@ def _simple_complex_grouped_separation_metrics(df, x_col, y_col, panel_name):
         "status": "not_run",
         "n_events": 0,
         "n_simple": 0,
+        "n_simple_single": 0,
+        "n_simple_burst": 0,
         "n_complex": 0,
         "n_groups": 0,
+        "n_heldout_groups": 0,
+        "n_heldout_events": 0,
         "n_evaluated_events": 0,
+        "n_valid_cv_folds": 0,
+        "n_failed_cv_folds": 0,
         "cv_roc_auc": np.nan,
+        "cv_roc_auc_ci95_low": np.nan,
+        "cv_roc_auc_ci95_high": np.nan,
+        "cv_auc_bootstrap_n": int(SIMPLE_COMPLEX_BOOTSTRAP_N),
+        "cv_auc_bootstrap_valid_n": 0,
         "cv_balanced_accuracy": np.nan,
+        "label_permutation_p_value": np.nan,
+        "label_permutation_n": int(SIMPLE_COMPLEX_PERMUTATION_N),
+        "label_permutation_valid_n": 0,
+        "label_permutation_scheme": "",
+        "permanova_F": np.nan,
+        "permanova_p_value": np.nan,
+        "permanova_permutation_valid_n": 0,
+        "permdisp_F": np.nan,
+        "permdisp_p_value": np.nan,
+        "permdisp_permutation_valid_n": 0,
+        "unsupervised_calcium_clustering_method": "exploratory KMeans(n_clusters=2) on calcium-only features; compared to voltage labels with ARI/AMI",
+        "unsupervised_calcium_feature_columns": "",
+        "unsupervised_calcium_n_events": 0,
+        "unsupervised_calcium_adjusted_rand_index": np.nan,
+        "unsupervised_calcium_adjusted_mutual_info": np.nan,
+        "unsupervised_calcium_status": "not_run",
         "cohens_d_x_complex_minus_simple": np.nan,
         "cohens_d_y_complex_minus_simple": np.nan,
+        "cv_grouping_column": "",
+        "scaler_inside_pipeline": True,
+        "circularity_warning": "Interpret only if simple/complex labels were defined independently of plotted x/y variables.",
     }
     if df is None or len(df) == 0 or x_col not in df.columns or y_col not in df.columns:
         out["status"] = "missing_required_columns"
         return out
 
     work = df.copy()
-    work["event_type"] = work["event_type"].astype(str).str.lower().str.strip()
-    work = work[work["event_type"].isin(["simple", "complex"])].copy()
+    event_type = work.get("event_type", pd.Series("", index=work.index)).astype(str).str.lower().str.strip()
+    event_class = work.get("event_class", pd.Series("", index=work.index)).astype(str).str.lower().str.strip()
+    n_spikes = pd.to_numeric(work.get("n_spikes", np.nan), errors="coerce")
+    complex_mask = event_type.eq("complex") | event_class.eq("complex")
+    simple_mask = (
+        event_type.isin(["simple", "single", "simple_burst"])
+        | event_class.isin(["simple", "single", "simple_burst"])
+        | (event_type.eq("simple") & np.isfinite(n_spikes))
+    )
+    simple_mask = simple_mask & ~complex_mask
+    work = work[complex_mask | simple_mask].copy()
+    work["event_type"] = np.where(complex_mask.loc[work.index].to_numpy(dtype=bool), "complex", "simple")
     work["x"] = pd.to_numeric(work[x_col], errors="coerce")
     work["y"] = pd.to_numeric(work[y_col], errors="coerce")
     work = work[np.isfinite(work["x"]) & np.isfinite(work["y"])].copy()
-    if "cell_trace_id" in work.columns:
+    if "biological_cell_id" in work.columns and work["biological_cell_id"].astype(str).replace({"": np.nan, "nan": np.nan}).nunique(dropna=True) >= 2:
+        group = work["biological_cell_id"].astype(str)
+        out["cv_grouping_column"] = "biological_cell_id"
+    elif "animal_id" in work.columns and work["animal_id"].astype(str).replace({"": np.nan, "nan": np.nan}).nunique(dropna=True) >= 2:
+        group = work["animal_id"].astype(str)
+        out["cv_grouping_column"] = "animal_id"
+    elif "cell_trace_id" in work.columns:
         group = work["cell_trace_id"].astype(str)
+        out["cv_grouping_column"] = "cell_trace_id"
     elif "cell_path" in work.columns:
         group = work["cell_path"].astype(str)
+        out["cv_grouping_column"] = "cell_path"
     elif "recording_id" in work.columns:
         group = work["recording_id"].astype(str)
+        out["cv_grouping_column"] = "recording_id"
     else:
         group = pd.Series([f"event_{idx}" for idx in work.index], index=work.index)
+        out["cv_grouping_column"] = "event_index_fallback"
     work["group"] = group
 
+    original_event_type = work.get("event_type", pd.Series("", index=work.index)).astype(str).str.lower().str.strip()
+    original_event_class = work.get("event_class", pd.Series("", index=work.index)).astype(str).str.lower().str.strip()
+    original_n_spikes = pd.to_numeric(work.get("n_spikes", np.nan), errors="coerce")
     simple = work[work["event_type"] == "simple"]
     complex_events = work[work["event_type"] == "complex"]
+    simple_single_mask = (
+        work["event_type"].eq("simple")
+        & (
+            original_event_type.eq("single")
+            | original_event_class.eq("single")
+            | (np.isfinite(original_n_spikes) & (original_n_spikes <= 1))
+        )
+    )
+    simple_burst_mask = (
+        work["event_type"].eq("simple")
+        & (
+            original_event_type.eq("simple_burst")
+            | original_event_class.eq("simple_burst")
+            | (np.isfinite(original_n_spikes) & (original_n_spikes >= 2))
+        )
+    )
     out.update({
         "n_events": int(len(work)),
         "n_simple": int(len(simple)),
+        "n_simple_single": int(np.sum(simple_single_mask)),
+        "n_simple_burst": int(np.sum(simple_burst_mask)),
         "n_complex": int(len(complex_events)),
         "n_groups": int(work["group"].nunique()),
+        "n_heldout_groups": int(work["group"].nunique()),
+        "n_heldout_events": int(len(work)),
         "cohens_d_x_complex_minus_simple": _cohens_d_complex_minus_simple(simple["x"], complex_events["x"]),
         "cohens_d_y_complex_minus_simple": _cohens_d_complex_minus_simple(simple["y"], complex_events["y"]),
     })
     if len(simple) < 2 or len(complex_events) < 2 or work["group"].nunique() < 2:
         out["status"] = "insufficient_events_or_groups"
+        out.update(_calcium_only_unsupervised_label_agreement(work, y_col))
         return out
 
     try:
-        from sklearn.linear_model import LogisticRegression
-        from sklearn.metrics import balanced_accuracy_score, roc_auc_score
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler
-
-        x_all = work[["x", "y"]].to_numpy(float)
-        y_all = (work["event_type"] == "complex").to_numpy(int)
-        groups = work["group"].to_numpy(str)
-        pred = np.full(len(work), np.nan, dtype=float)
-        for held_out_group in pd.unique(groups):
-            test = groups == held_out_group
-            train = ~test
-            if np.unique(y_all[train]).size < 2:
-                continue
-            model = make_pipeline(
-                StandardScaler(),
-                LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000, random_state=0),
-            )
-            model.fit(x_all[train], y_all[train])
-            pred[test] = model.predict_proba(x_all[test])[:, 1]
+        out.update(_calcium_only_unsupervised_label_agreement(work, y_col))
+        y_all, groups, pred, n_valid_folds, n_failed_folds = _simple_complex_cv_predictions(work)
+        out["n_valid_cv_folds"] = int(n_valid_folds)
+        out["n_failed_cv_folds"] = int(n_failed_folds)
         valid = np.isfinite(pred)
         out["n_evaluated_events"] = int(np.sum(valid))
         if np.sum(valid) >= 2 and np.unique(y_all[valid]).size == 2:
-            out["cv_roc_auc"] = float(roc_auc_score(y_all[valid], pred[valid]))
-            out["cv_balanced_accuracy"] = float(balanced_accuracy_score(y_all[valid], (pred[valid] >= 0.5).astype(int)))
+            out["cv_roc_auc"] = _auc_from_labels_and_scores(y_all, pred)
+            out["cv_balanced_accuracy"] = _balanced_accuracy_from_scores(y_all, pred)
+            ci_low, ci_high, ci_valid = _bootstrap_grouped_auc_ci(y_all, pred, groups)
+            out["cv_roc_auc_ci95_low"] = ci_low
+            out["cv_roc_auc_ci95_high"] = ci_high
+            out["cv_auc_bootstrap_valid_n"] = int(ci_valid)
+            perm_p, perm_valid, perm_scheme = _cv_auc_label_permutation_p(work, out["cv_roc_auc"])
+            out["label_permutation_p_value"] = perm_p
+            out["label_permutation_valid_n"] = int(perm_valid)
+            out["label_permutation_scheme"] = str(perm_scheme)
+            xy = work[["x", "y"]].to_numpy(float)
+            labels = (work["event_type"].astype(str) == "complex").to_numpy(int)
+            permanova_f, permanova_p, permanova_valid = _nested_permutation_p_for_geometry(
+                xy, labels, work["group"].to_numpy(str), _pseudo_f_centroid
+            )
+            permdisp_f, permdisp_p, permdisp_valid = _nested_permutation_p_for_geometry(
+                xy, labels, work["group"].to_numpy(str), _pseudo_f_dispersion
+            )
+            out["permanova_F"] = permanova_f
+            out["permanova_p_value"] = permanova_p
+            out["permanova_permutation_valid_n"] = int(permanova_valid)
+            out["permdisp_F"] = permdisp_f
+            out["permdisp_p_value"] = permdisp_p
+            out["permdisp_permutation_valid_n"] = int(permdisp_valid)
             out["status"] = "ok"
         else:
             out["status"] = "insufficient_valid_leave_one_group_out_predictions"
@@ -2552,12 +3689,18 @@ def _build_cellavg_amp_vs_spikes_df(all_df, y_col=GLOBAL_DFF_Y_COL):
     else:
         cell_trace_label_for_group = cell_folder_for_group.map(lambda p: os.path.basename(str(p).rstrip("\\/")) or str(p))
     cell_label_for_group = cell_folder_for_group.map(lambda p: os.path.basename(str(p).rstrip("\\/")) or str(p))
-    tmp["cellavg_group_id"] = np.where(is_motor_cell, cell_folder_for_group, cell_trace_id_for_group)
-    tmp["cellavg_group_label"] = np.where(
-        is_motor_cell,
-        cell_label_for_group + " | motor/rest chunks collapsed",
-        cell_trace_label_for_group,
-    )
+    if "biological_cell_id" in tmp.columns:
+        biological_id = tmp["biological_cell_id"].astype(str)
+        valid_biological_id = ~biological_id.str.strip().isin(["", "nan", "None"])
+        tmp["cellavg_group_id"] = np.where(valid_biological_id, biological_id, cell_trace_id_for_group)
+        tmp["cellavg_group_label"] = tmp["cellavg_group_id"]
+    else:
+        tmp["cellavg_group_id"] = np.where(is_motor_cell, cell_folder_for_group, cell_trace_id_for_group)
+        tmp["cellavg_group_label"] = np.where(
+            is_motor_cell,
+            cell_label_for_group + " | motor/rest chunks collapsed",
+            cell_trace_label_for_group,
+        )
     g = (
         tmp.groupby(["cellavg_group_id", "cellavg_group_label", "event_type", "n_bin"], as_index=False)[str(y_col)]
         .mean()
@@ -2571,6 +3714,78 @@ def _build_cellavg_amp_vs_spikes_df(all_df, y_col=GLOBAL_DFF_Y_COL):
     return g
 
 
+def _same_spike_simple_complex_cellavg_tests(cellavg_df):
+    rows = []
+    if cellavg_df is None or len(cellavg_df) == 0:
+        return pd.DataFrame()
+    work = cellavg_df.copy()
+    work = work[work["event_type"].astype(str).isin(["simple", "complex"])].copy()
+    work["n_bin"] = pd.to_numeric(work["n_bin"], errors="coerce")
+    work["cell_mean_amp"] = pd.to_numeric(work["cell_mean_amp"], errors="coerce")
+    work = work[np.isfinite(work["n_bin"]) & np.isfinite(work["cell_mean_amp"])].copy()
+    if len(work) == 0:
+        return pd.DataFrame()
+    for nb in sorted(work["n_bin"].astype(int).unique()):
+        sub = work[work["n_bin"].astype(int) == int(nb)].copy()
+        simple = sub[sub["event_type"].astype(str) == "simple"].copy()
+        complex_ = sub[sub["event_type"].astype(str) == "complex"].copy()
+        sv = simple["cell_mean_amp"].to_numpy(dtype=float)
+        cv = complex_["cell_mean_amp"].to_numpy(dtype=float)
+        sv = sv[np.isfinite(sv)]
+        cv = cv[np.isfinite(cv)]
+        row = {
+            "spike_count": int(nb),
+            "spike_count_label": "6+" if int(nb) == 6 else str(int(nb)),
+            "n_simple_cells": int(sv.size),
+            "n_complex_cells": int(cv.size),
+            "n_cells_with_simple_or_complex": np.nan,
+            "all_compared_cells_are_paired": False,
+            "mean_simple": float(np.nanmean(sv)) if sv.size else np.nan,
+            "mean_complex": float(np.nanmean(cv)) if cv.size else np.nan,
+            "mean_diff_complex_minus_simple": (
+                float(np.nanmean(cv) - np.nanmean(sv)) if sv.size and cv.size else np.nan
+            ),
+            "paired_n_cells": 0,
+            "paired_t": np.nan,
+            "paired_p": np.nan,
+            "welch_t": np.nan,
+            "welch_p": np.nan,
+            "annotation_p": np.nan,
+            "annotation_test": "",
+        }
+        if "cellavg_group_id" in sub.columns:
+            wide = (
+                sub.pivot_table(
+                    index="cellavg_group_id",
+                    columns="event_type",
+                    values="cell_mean_amp",
+                    aggfunc="mean",
+                )
+                .reset_index()
+            )
+            if {"simple", "complex"}.issubset(set(wide.columns)):
+                paired = wide[["simple", "complex"]].apply(pd.to_numeric, errors="coerce").dropna()
+                row["n_cells_with_simple_or_complex"] = int(len(wide))
+                row["all_compared_cells_are_paired"] = bool(len(paired) == len(wide) and len(wide) > 0)
+                row["paired_n_cells"] = int(len(paired))
+                if len(paired) >= 2 and spstats is not None:
+                    tres = spstats.ttest_rel(paired["complex"], paired["simple"], nan_policy="omit")
+                    row["paired_t"] = float(getattr(tres, "statistic", np.nan))
+                    row["paired_p"] = float(getattr(tres, "pvalue", np.nan))
+        if sv.size >= 2 and cv.size >= 2 and spstats is not None:
+            tres = spstats.ttest_ind(cv, sv, equal_var=False, nan_policy="omit")
+            row["welch_t"] = float(getattr(tres, "statistic", np.nan))
+            row["welch_p"] = float(getattr(tres, "pvalue", np.nan))
+        if bool(row.get("all_compared_cells_are_paired", False)) and np.isfinite(row["paired_p"]):
+            row["annotation_p"] = row["paired_p"]
+            row["annotation_test"] = "paired_t"
+        elif np.isfinite(row["welch_p"]):
+            row["annotation_p"] = row["welch_p"]
+            row["annotation_test"] = "welch_t"
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def _plot_cellavg_amp_vs_spikes(
     all_df,
     title,
@@ -2581,6 +3796,7 @@ def _plot_cellavg_amp_vs_spikes(
     show_fit_annotation=True,
     show_legend=True,
     show_corr_stats=False,
+    show_same_spike_simple_complex_stats=False,
 ):
     g = _build_cellavg_amp_vs_spikes_df(all_df, y_col=y_col)
     if g is None or len(g) == 0:
@@ -2727,6 +3943,43 @@ def _plot_cellavg_amp_vs_spikes(
                     )
                 except Exception:
                     pass
+    if bool(show_same_spike_simple_complex_stats):
+        try:
+            same_stats = _same_spike_simple_complex_cellavg_tests(g)
+            y_all = pd.to_numeric(g["cell_mean_amp"], errors="coerce").to_numpy(dtype=float)
+            y_all = y_all[np.isfinite(y_all)]
+            y_rng = float(np.nanmax(y_all) - np.nanmin(y_all)) if y_all.size else 1.0
+            y_top = float(np.nanmax(y_all)) if y_all.size else 1.0
+            step = y_rng * 0.075 if np.isfinite(y_rng) and y_rng > 0 else 0.2
+            for _, sr in same_stats.iterrows():
+                nb = int(sr["spike_count"])
+                if nb < 1 or nb > 6 or not np.isfinite(sr.get("annotation_p", np.nan)):
+                    continue
+                y_pos = y_top + step * (1 + 0.12 * nb)
+                x_left = float(nb) + float(type_offset["simple"])
+                x_right = float(nb) + float(type_offset["complex"])
+                pval = float(sr["annotation_p"])
+                fig.add_trace(
+                    go.Scatter(
+                        x=[x_left, x_left, x_right, x_right],
+                        y=[y_pos - 0.25 * step, y_pos, y_pos, y_pos - 0.25 * step],
+                        mode="lines",
+                        line=dict(color="black", width=1),
+                        showlegend=False,
+                        hoverinfo="skip",
+                    )
+                )
+                fig.add_annotation(
+                    x=(x_left + x_right) / 2.0,
+                    y=y_pos + 0.04 * step,
+                    text=f"{_p_to_stars(pval)}<br>{_p_text(pval)}",
+                    showarrow=False,
+                    xanchor="center",
+                    yanchor="bottom",
+                    font=dict(size=9, color="black"),
+                )
+        except Exception:
+            pass
     fig.update_layout(
         template="simple_white",
         width=(int(SQUARE_PANEL_PX + PANEL_MARGIN_L_PX + 26) if match_single_panel_style else SINGLE_PANEL_WIDTH_PX),
@@ -2742,11 +3995,12 @@ def _plot_cellavg_amp_vs_spikes(
         xaxis=dict(
             title="# spikes in event",
             tickmode="array",
-            tickvals=tick_vals,
-            ticktext=tick_txt,
-            tickangle=35,
+            tickvals=[0, 1, 2, 3, 4, 5, 6],
+            ticktext=["0", "1", "2", "3", "4", "5", "6+"],
+            tickangle=0,
+            range=[0, 6.65],
         ),
-        yaxis=dict(title=str(y_label)),
+        yaxis=dict(title=str(y_label), tickmode="linear", tick0=0, dtick=1),
     )
     if match_single_panel_style:
         _apply_bold_axis_fonts(fig, tick_size=22, title_size=24)
@@ -2768,6 +4022,7 @@ def _save_cellavg_amp_vs_spikecount_lmm_tukey(
     anova_csv = os.path.join(out_dir, f"{filename_prefix}_lmm_wald_terms.csv")
     lmm_pairwise_csv = os.path.join(out_dir, f"{filename_prefix}_lmm_pairwise_contrasts.csv")
     tukey_csv = os.path.join(out_dir, f"{filename_prefix}_tukey_hsd.csv")
+    same_spike_csv = os.path.join(out_dir, f"{filename_prefix}_same_spike_simple_vs_complex_ttests.csv")
     summary_csv = os.path.join(out_dir, f"{filename_prefix}_lmm_tukey_summary.csv")
     out_paths = {
         "input_csv": base_csv,
@@ -2775,6 +4030,7 @@ def _save_cellavg_amp_vs_spikecount_lmm_tukey(
         "wald_terms_csv": anova_csv,
         "lmm_pairwise_contrasts_csv": lmm_pairwise_csv,
         "tukey_csv": tukey_csv,
+        "same_spike_simple_vs_complex_ttests_csv": same_spike_csv,
         "summary_csv": summary_csv,
     }
 
@@ -2793,6 +4049,11 @@ def _save_cellavg_amp_vs_spikecount_lmm_tukey(
     work["event_type"] = pd.Categorical(work["event_type"].astype(str), categories=observed_event_types, ordered=False)
     work["event_spike_group"] = work["event_type"].astype(str) + "_n" + work["spike_count"].astype(str)
     work.to_csv(base_csv, index=False)
+    same_spike_df = _same_spike_simple_complex_cellavg_tests(work)
+    if same_spike_df is None or len(same_spike_df) == 0:
+        pd.DataFrame([{"status": "skipped_no_same_spike_simple_complex_data"}]).to_csv(same_spike_csv, index=False)
+    else:
+        same_spike_df.to_csv(same_spike_csv, index=False)
 
     summary_rows = [{
         "status": "started",
@@ -2801,6 +4062,7 @@ def _save_cellavg_amp_vs_spikecount_lmm_tukey(
         "n_groups": int(work["event_spike_group"].nunique()) if "event_spike_group" in work.columns else 0,
         "model": "cell_mean_amp ~ C(event_type) * C(spike_count) + (1|cellavg_group_id)",
         "posthoc": "Tukey HSD on event_type:spike_count groups",
+        "same_spike_simple_vs_complex_tests": "annotation_uses_welch_by_default; paired_t_only_if_all_compared_cells_have_both_simple_and_complex",
     }]
 
     if len(work) < 4 or work["cellavg_group_id"].nunique() < 2 or work["event_spike_group"].nunique() < 2:
@@ -3060,7 +4322,7 @@ def _shape_merge_groups(dst, src):
     return out
 
 
-def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff"):
+def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff", compact_matched=False):
     if groups is None or len(groups) == 0:
         return
     rel_f, t_ms = _shape_rel_frames(vol_sr=VOL_SR, pre_ms=SHAPE_PRE_MS, post_ms=SHAPE_POST_MS)
@@ -3072,13 +4334,22 @@ def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff"):
     vol_key = "vol_dff" if mode_norm == "dff" else "vol_z"
     cal_name = "cal mean (global dF/F0)" if mode_norm == "dff" else "cal mean (z)"
     vol_name = "vol mean (a.u.)" if mode_norm == "dff" else "vol mean (z)"
-    subplot_title_size = 13 if mode_norm == "z" else 20
-    axis_tick_size = 15 if mode_norm == "z" else 17
-    axis_title_size = 14 if mode_norm == "z" else 20
-    row_spacing = 0.20 if mode_norm == "z" else 0.12
-    row_height = 310 if mode_norm == "z" else 260
+    if compact_matched:
+        subplot_title_size = 8
+        axis_tick_size = 6
+        axis_title_size = 8
+        row_spacing = 0.18
+        row_height = 113
+    else:
+        subplot_title_size = 13 if mode_norm == "z" else 20
+        axis_tick_size = 6 if mode_norm == "z" else 17
+        axis_title_size = 8 if mode_norm == "z" else 20
+        row_spacing = 0.20 if mode_norm == "z" else 0.12
+        row_height = 310 if mode_norm == "z" else 260
 
-    bins = [1, 2, 3, 4, 5, 6]
+    # Compact matched version excludes n=1 because there is no matching
+    # one-spike complex-event group.
+    bins = [2, 3, 4, 5, 6] if compact_matched else [1, 2, 3, 4, 5, 6]
     types = ["simple", "complex"]
     n_rows = len(types)
     n_cols = len(bins)
@@ -3180,10 +4451,10 @@ def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff"):
                         x=t_ms,
                         y=vol_mean,
                         mode="lines",
-                        line=dict(color=vol_mean_color, width=2.0),
+                        line=dict(color=vol_mean_color, width=(0.8 if compact_matched else 2.0)),
                         name=vol_label,
                         legendgroup=vol_label,
-                        showlegend=(vol_label not in legend_added),
+                        showlegend=(not compact_matched and vol_label not in legend_added),
                         hovertemplate=f"{vol_label}<br>time=%{{x:.1f}} ms<br>value=%{{y:.3f}}<extra></extra>",
                     ),
                     row=r,
@@ -3198,10 +4469,10 @@ def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff"):
                         x=t_ms,
                         y=cal_mean,
                         mode="lines",
-                        line=dict(color=CALCIUM_TRACE_COLOR, width=2.5),
+                        line=dict(color=CALCIUM_TRACE_COLOR, width=(0.8 if compact_matched else 2.5)),
                         name="calcium",
                         legendgroup="calcium",
-                        showlegend=("calcium" not in legend_added),
+                        showlegend=(not compact_matched and "calcium" not in legend_added),
                         hovertemplate=f"calcium<br>time=%{{x:.1f}} ms<br>value=%{{y:.3f}}<extra></extra>",
                     ),
                     row=r,
@@ -3228,19 +4499,47 @@ def _shape_plot_groups(groups, title, save_html, save_svg, mode="dff"):
                 secondary_y=True,
             )
 
-    fig.update_layout(
-        template="simple_white",
-        width=320 * n_cols,
-        height=row_height * n_rows,
-        title=("" if mode_norm == "z" else title),
-    )
+    if compact_matched:
+        fig.update_layout(
+            template="simple_white",
+            width=int(round(18.0 / 2.54 * 96.0)),
+            height=int(round(6.0 / 2.54 * 96.0)),
+            title="",
+            font=dict(family="Arial", size=8),
+            legend=dict(font=dict(family="Arial", size=8)),
+            showlegend=False,
+            margin=dict(l=32, r=32, t=20, b=28),
+        )
+    else:
+        fig.update_layout(
+            template="simple_white",
+            width=320 * n_cols,
+            height=row_height * n_rows,
+            title=("" if mode_norm == "z" else title),
+        )
     fig.update_annotations(font=dict(size=subplot_title_size, family="Arial"))
     fig.update_yaxes(title_standoff=0)
     fig.update_xaxes(automargin=True)
     fig.update_yaxes(automargin=True)
     _apply_bold_axis_fonts(fig, tick_size=axis_tick_size, title_size=axis_title_size)
+    # Plotly axis linewidth is specified directly in pixels.
+    axis_line_width_px = 0.71
+    fig.update_xaxes(showline=True, linecolor="black", linewidth=axis_line_width_px)
+    fig.update_yaxes(showline=True, linecolor="black", linewidth=axis_line_width_px)
+    if compact_matched:
+        fig.update_xaxes(
+            tickfont=dict(family="Arial", size=6),
+            title_font=dict(family="Arial", size=8),
+        )
+        fig.update_yaxes(
+            tickfont=dict(family="Arial", size=6),
+            title_font=dict(family="Arial", size=8),
+        )
     fig.write_html(save_html)
-    _safe_write_svg(fig, save_svg)
+    if compact_matched:
+        _safe_write_svg_cm(fig, save_svg, width_cm=18.0, height_cm=6.0)
+    else:
+        _safe_write_svg(fig, save_svg)
 
 
 def _find_plus_plateau_pkls(cell_folder):
@@ -3276,6 +4575,20 @@ def _find_plus_plateau_pkls(cell_folder):
         return (rank.get(suffix, 99), suffix, os.path.basename(path).lower())
 
     return [path for _suffix, (_priority, path) in sorted(best_by_suffix.items(), key=_sort_key)]
+
+
+def _find_v9_pkls(cell_folder):
+    """Return the highest-priority full-recording V9 spike output."""
+    v9_folder = os.path.join(cell_folder, "v9")
+    priority_names = [
+        "spike_detection_refined_new.pkl",
+        "spike_detection_refined_new_before_complex_event_postpeak_cleanup.pkl",
+    ]
+    for name in priority_names:
+        pkl_path = os.path.join(v9_folder, name)
+        if os.path.isfile(pkl_path):
+            return [pkl_path]
+    return []
 
 
 def _suffix_from_pkl(path):
@@ -3659,6 +4972,166 @@ def _merged_motor_offsets_by_changepoint(cell_folder, suffixes):
     return out
 
 
+
+def _slice_int_array_to_segment(values, start, end):
+    arr = np.asarray(values if values is not None else [], dtype=float).ravel()
+    arr = arr[np.isfinite(arr)].astype(np.int64)
+    if arr.size == 0:
+        return np.asarray([], dtype=np.int64)
+    keep = (arr >= int(start)) & (arr <= int(end))
+    return np.unique((arr[keep] - int(start)).astype(np.int64))
+
+
+def _slice_event_dict_to_segment(ed, start, end):
+    if not isinstance(ed, dict):
+        return {}
+    start = int(start)
+    end = int(end)
+    out = copy.deepcopy(ed)
+    for key in ("starts", "ends", "locs"):
+        if key in out:
+            out[key] = _slice_int_array_to_segment(out.get(key, []), start, end)
+    if isinstance(out.get("spike_indices", None), list):
+        kept = []
+        for x in out.get("spike_indices", []):
+            sx = _slice_int_array_to_segment(x, start, end)
+            if sx.size:
+                kept.append(sx)
+        out["spike_indices"] = kept
+    return out
+
+
+def _slice_metric_list_to_segment(metrics, start, end):
+    out = []
+    if not isinstance(metrics, list):
+        return out
+    start = int(start)
+    end = int(end)
+    for m in metrics:
+        if not isinstance(m, dict):
+            continue
+        mm = copy.deepcopy(m)
+        anchor = None
+        for key in ("loc", "peak_idx", "start"):
+            if key in mm and mm[key] is not None:
+                try:
+                    anchor = int(mm[key])
+                    break
+                except Exception:
+                    pass
+        if anchor is not None and not (start <= anchor <= end):
+            continue
+        for key in ("start", "end", "loc", "peak_idx"):
+            if key in mm and mm[key] is not None:
+                try:
+                    mm[key] = int(mm[key]) - start
+                except Exception:
+                    pass
+        for key in ("spikes", "spike_indices", "indices"):
+            if key in mm:
+                mm[key] = _slice_int_array_to_segment(mm[key], start, end).tolist()
+        out.append(mm)
+    return out
+
+
+
+def _legacy_motor_chunk_lengths(cell_folder):
+    """Return old m0/r0/m1/r1 trace lengths from previous chunk PKLs when present."""
+    out = {}
+    try:
+        for path in _find_plus_plateau_pkls(cell_folder):
+            suf = _suffix_from_pkl(path)
+            if suf not in {"m0", "r0", "m1", "r1"}:
+                continue
+            try:
+                with open(path, "rb") as f:
+                    d = pickle.load(f)
+                tv = np.asarray(d.get("trace_vol", []), dtype=float).ravel()
+                tc = np.asarray(d.get("trace_cal", []), dtype=float).ravel()
+                out[suf] = {"vol_len": int(tv.size), "cal_len": int(tc.size), "source": path}
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+def _split_v9_main_payload_by_changepoint(cell_folder, pkl_path, cal_sr, vol_sr=VOL_SR, match_legacy_chunks=True):
+    """Split one v9 full-recording payload into m0/r0/m1/r1 in memory."""
+    cp_path = os.path.join(cell_folder, "changepoint.csv")
+    if not os.path.isfile(cp_path):
+        return []
+    try:
+        cp = pd.read_csv(cp_path)
+        if "trace" not in cp.columns:
+            return []
+        cp_vals = [int(v) for v in cp["trace"].dropna().astype(int).tolist()]
+    except Exception:
+        return []
+    if len(cp_vals) < 4:
+        return []
+    with open(pkl_path, "rb") as f:
+        d_full = pickle.load(f)
+    trace_vol = np.asarray(d_full.get("trace_vol", []), dtype=float).ravel()
+    trace_cal = np.asarray(d_full.get("trace_cal", []), dtype=float).ravel()
+    if trace_vol.size == 0 or trace_cal.size == 0:
+        return []
+
+    legacy_lengths = _legacy_motor_chunk_lengths(cell_folder) if bool(match_legacy_chunks) else {}
+    cp_vals = [max(0, min(int(trace_vol.size) - 1, int(v))) for v in cp_vals[:4]]
+    starts = [0, cp_vals[0] + 1, cp_vals[1] + 1, cp_vals[2] + 1]
+    ends = [cp_vals[0], cp_vals[1], cp_vals[2], cp_vals[3]]
+    suffixes = ["m0", "r0", "m1", "r1"]
+    records = []
+    prev_cal_end = -1
+    for suf, vs, ve in zip(suffixes, starts, ends):
+        vs = int(vs)
+        ve = int(min(ve, trace_vol.size - 1))
+        legacy = legacy_lengths.get(suf, {}) if isinstance(legacy_lengths, dict) else {}
+        if legacy.get("vol_len", 0):
+            ve = int(min(trace_vol.size - 1, vs + int(legacy["vol_len"]) - 1))
+        if ve < vs:
+            continue
+        cs_anchor = _vol_to_cal_idx_before(vs, vol_sr, cal_sr, trace_cal.size)
+        cs = int(max(cs_anchor, prev_cal_end + 1))
+        if legacy.get("cal_len", 0):
+            ce = int(min(trace_cal.size - 1, cs + int(legacy["cal_len"]) - 1))
+        else:
+            ce = _vol_to_cal_idx_before(ve, vol_sr, cal_sr, trace_cal.size)
+        if ce < cs:
+            continue
+        prev_cal_end = int(ce)
+        d = copy.deepcopy(d_full)
+        d["trace_vol"] = trace_vol[vs:ve + 1]
+        d["trace_cal"] = trace_cal[cs:ce + 1]
+        for key in ("input_spikes", "vm_simple_spikes", "vm_complex_spikes", "vm_all_spikes",
+                    "vm_simple_spikes_before_raw_threshold", "vm_simple_candidate_pool_before_raw_threshold"):
+            if key in d:
+                d[key] = _slice_int_array_to_segment(d.get(key, []), vs, ve)
+        d["vm_burst_dict"] = _slice_event_dict_to_segment(d.get("vm_burst_dict", {}), vs, ve)
+        d["vm_plateaus_dict"] = _slice_event_dict_to_segment(d.get("vm_plateaus_dict", {}), vs, ve)
+        metrics = _slice_metric_list_to_segment(d.get("vm_burst_metrics", d.get("burst_metrics", [])), vs, ve)
+        d["vm_burst_metrics"] = metrics
+        d["burst_metrics"] = metrics
+        d["v9_motor_rest_split"] = {
+            "enabled": True,
+            "suffix": suf,
+            "vol_start": int(vs),
+            "vol_end": int(ve),
+            "cal_start": int(cs),
+            "cal_end": int(ce),
+            "source_pkl": os.path.basename(str(pkl_path)),
+            "changepoint_csv": cp_path,
+            "matched_legacy_chunk_lengths": bool(legacy),
+            "legacy_chunk_source": str(legacy.get("source", "")) if isinstance(legacy, dict) else "",
+        }
+        if "detection_params" not in d or not isinstance(d.get("detection_params"), dict):
+            d["detection_params"] = {}
+        d["detection_params"]["motor_mode"] = "chunked_v9"
+        records.append((os.path.join(cell_folder, f"<v9_split:{suf}>"), d, suf,
+                        f"trace_vol_from_v9_main_pkl|changepoint.csv|{suf}",
+                        f"trace_cal_from_v9_main_pkl|changepoint.csv|{suf}"))
+    return records
+
 def _merge_motor_chunk_payloads(cell_folder, pkl_paths):
     rows = []
     for pkl_path in sorted(pkl_paths, key=lambda p: _motor_suffix_sort_key(_suffix_from_pkl(p))):
@@ -3743,7 +5216,7 @@ def _write_pyr_event_cal3_population_summary_bundle(
     p_chosen = p_df[p_df["include"].astype(bool)].copy()
     p_chosen_auc = p_df_auc[p_df_auc["include"].astype(bool)].copy()
     trace_meta = (
-        p_df[["cell_trace_id", "cell_trace_label"]]
+        p_df[["biological_cell_id", "cell_trace_id", "cell_trace_label"]]
         .drop_duplicates()
         .sort_values(["cell_trace_label", "cell_trace_id"])
         .to_dict("records")
@@ -3904,6 +5377,7 @@ def _write_pyr_event_cal3_population_summary_bundle(
         show_fit_annotation=True,
         show_legend=False,
         show_corr_stats=True,
+        show_same_spike_simple_complex_stats=True,
     )
     _save_cellavg_amp_vs_spikecount_lmm_tukey(
         p_chosen,
@@ -3927,6 +5401,14 @@ def _write_pyr_event_cal3_population_summary_bundle(
             save_svg=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore.svg", filename_tag)),
             mode="z",
         )
+        _shape_plot_groups(
+            shape_groups,
+            title="",
+            save_html=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore_matched_compact.html", filename_tag)),
+            save_svg=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore_matched_compact.svg", filename_tag)),
+            mode="z",
+            compact_matched=True,
+        )
 
     if pe2 is not None and event_selection_rows:
         try:
@@ -3947,10 +5429,78 @@ def _write_pyr_event_cal3_population_summary_bundle(
             print(f"[WARN] event choosing summary failed ({title_prefix}, {pipeline_name}): {e}")
 
 
-def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, filename_tag="", motor_mode="chunked"):
+
+def audit_v9_motor_rest_split_lengths(db_path=DB_PATH, max_cells=None):
+    """Compare in-memory v9 m0/r0/m1/r1 split lengths with previous chunk PKLs."""
+    db = pd.read_csv(db_path)
+    if max_cells is not None:
+        db = db.iloc[: int(max_cells)].copy()
+    rows = []
+    for _i, row in db.iterrows():
+        cell_folder = str(row.get("Link", ""))
+        if not os.path.isdir(cell_folder) or not _is_motor_row(row):
+            continue
+        v9_pkls = _find_v9_pkls(cell_folder)
+        if not v9_pkls:
+            continue
+        cal_sr = _safe_cal_sr(row.get("CALsr", 30.0), default=30.0)
+        legacy = _legacy_motor_chunk_lengths(cell_folder)
+        recs = _split_v9_main_payload_by_changepoint(cell_folder, v9_pkls[0], cal_sr, VOL_SR, match_legacy_chunks=True)
+        for _path, d, suffix, _vsrc, _csrc in recs:
+            tv = np.asarray(d.get("trace_vol", []), dtype=float).ravel()
+            tc = np.asarray(d.get("trace_cal", []), dtype=float).ravel()
+            lg = legacy.get(suffix, {}) if isinstance(legacy, dict) else {}
+            rows.append({
+                "cell_folder": cell_folder,
+                "brain_state": row.get("brainState", ""),
+                "suffix": suffix,
+                "v9_split_vol_len": int(tv.size),
+                "legacy_vol_len": int(lg.get("vol_len", np.nan)) if lg else np.nan,
+                "vol_len_delta": int(tv.size) - int(lg.get("vol_len", tv.size)) if lg else np.nan,
+                "v9_split_cal_len": int(tc.size),
+                "legacy_cal_len": int(lg.get("cal_len", np.nan)) if lg else np.nan,
+                "cal_len_delta": int(tc.size) - int(lg.get("cal_len", tc.size)) if lg else np.nan,
+                "legacy_source": str(lg.get("source", "")) if lg else "",
+                "v9_source": str(v9_pkls[0]),
+            })
+    return pd.DataFrame(rows)
+
+def run_pyr_event_cal3(
+    db_path=DB_PATH,
+    max_cells=None,
+    include_plateau=True,
+    filename_tag="",
+    motor_mode="chunked",
+    spike_source="legacy",
+    save_single_cell_outputs=False,
+    selection_pipelines=("event_distance", "calcium_threshold"),
+    population_summary_scope="all",
+    save_event_selection_outputs=True,
+    split_v9_motor_rest=False,
+):
     motor_mode = str(motor_mode).strip().lower()
     if motor_mode not in {"chunked", "full", "merged"}:
         raise ValueError("motor_mode must be 'chunked', 'full', or 'merged'")
+    spike_source = str(spike_source).strip().lower()
+    if spike_source not in {"legacy", "v9"}:
+        raise ValueError("spike_source must be 'legacy' or 'v9'")
+    if isinstance(selection_pipelines, str):
+        selection_pipelines = (selection_pipelines,)
+    selection_pipelines = tuple(dict.fromkeys(str(x).strip().lower() for x in selection_pipelines))
+    valid_pipelines = {"event_distance", "calcium_threshold"}
+    if not selection_pipelines or any(x not in valid_pipelines for x in selection_pipelines):
+        raise ValueError("selection_pipelines must contain 'event_distance' and/or 'calcium_threshold'")
+    population_summary_scope = str(population_summary_scope).strip().lower()
+    if population_summary_scope not in {"all", "pooled", "none"}:
+        raise ValueError("population_summary_scope must be 'all', 'pooled', or 'none'")
+    # V9 stores one full-recording PKL by default. Set split_v9_motor_rest=True
+    # to split motor recordings into m0/r0/m1/r1 using changepoint.csv.
+    effective_motor_mode = motor_mode if (spike_source == "v9" and bool(split_v9_motor_rest)) else ("full" if spike_source == "v9" else motor_mode)
+    population_summary_dir = os.path.join(POP_SUMMARY_DIR, "v9") if spike_source == "v9" else POP_SUMMARY_DIR
+    if spike_source == "v9" and motor_mode != "full" and not bool(split_v9_motor_rest):
+        print(f"[INFO] spike_source='v9' uses the full recording; motor_mode='{motor_mode}' is treated as 'full'. Set split_v9_motor_rest=True to split motor/rest chunks.")
+    if spike_source == "v9" and bool(split_v9_motor_rest):
+        print(f"[INFO] spike_source='v9' motor/rest splitting enabled; motor_mode='{motor_mode}'.")
     db = pd.read_csv(db_path)
     if max_cells is not None:
         db = db.iloc[: int(max_cells)].copy()
@@ -3970,14 +5520,37 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
         if not os.path.isdir(cell_folder):
             print(f"[SKIP] missing folder: {cell_folder}")
             continue
-        pkl_list = _find_plus_plateau_pkls(cell_folder)
+        if spike_source == "v9":
+            pkl_list = _find_v9_pkls(cell_folder)
+        else:
+            pkl_list = _find_plus_plateau_pkls(cell_folder)
         if len(pkl_list) == 0:
-            print(f"[SKIP] no corrected/plus-plateau spike pkl: {cell_folder}")
+            expected = os.path.join(cell_folder, "v9", "spike_detection_refined_new.pkl")
+            if spike_source == "v9":
+                preferred = os.path.join(
+                    cell_folder,
+                    "v9",
+                    "spike_detection_refined_new.pkl",
+                )
+                fallback = os.path.join(
+                    cell_folder,
+                    "v9",
+                    "spike_detection_refined_new_before_complex_event_postpeak_cleanup.pkl",
+                )
+                print(f"[SKIP] no V9 spike pkl: tried {preferred} then {fallback}")
+            else:
+                print(f"[SKIP] no corrected/plus-plateau spike pkl: {cell_folder}")
             continue
         is_motor = _is_motor_row(row)
         brain_state_folder = _brain_state_output_folder(row)
         if is_motor:
-            if motor_mode in {"chunked", "merged"}:
+            if spike_source == "v9" and bool(split_v9_motor_rest) and effective_motor_mode == "chunked":
+                main_pkls = [p for p in pkl_list if _suffix_from_pkl(p) == "main"] or list(pkl_list[:1])
+                pkl_records = _split_v9_main_payload_by_changepoint(cell_folder, main_pkls[0], cal_sr, VOL_SR) if main_pkls else []
+                if len(pkl_records) == 0:
+                    print(f"[SKIP] v9 motor/rest split requested but could not split by changepoint.csv: {cell_folder}")
+                    continue
+            elif effective_motor_mode in {"chunked", "merged"}:
                 keep = []
                 for p in pkl_list:
                     s = _suffix_from_pkl(p)
@@ -3985,23 +5558,26 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                         keep.append(p)
                 rank = {"m0": 0, "r0": 1, "m1": 2, "r1": 3}
                 pkl_list = sorted(keep, key=lambda p: rank.get(_suffix_from_pkl(p), 99))
+                if is_motor and effective_motor_mode == "merged":
+                    merged_path, merged_d, merged_vol_src, merged_cal_src = _merge_motor_chunk_payloads(cell_folder, pkl_list)
+                    if merged_d is None:
+                        print(f"[SKIP] motor_mode='merged' but no m0/r0/m1/r1 corrected pkls: {cell_folder}")
+                        continue
+                    pkl_records = [(merged_path, merged_d, "merged", merged_vol_src, merged_cal_src)]
+                else:
+                    pkl_records = [(p, None, _suffix_from_pkl(p), None, None) for p in pkl_list]
             else:
                 pkl_list = [p for p in pkl_list if _suffix_from_pkl(p) == "main"]
                 if len(pkl_list) == 0:
                     print(f"[SKIP] motor_mode='full' but no main/full corrected pkl: {cell_folder}")
                     continue
-        if is_motor and motor_mode == "merged":
-            merged_path, merged_d, merged_vol_src, merged_cal_src = _merge_motor_chunk_payloads(cell_folder, pkl_list)
-            if merged_d is None:
-                print(f"[SKIP] motor_mode='merged' but no m0/r0/m1/r1 corrected pkls: {cell_folder}")
-                continue
-            pkl_records = [(merged_path, merged_d, "merged", merged_vol_src, merged_cal_src)]
+                pkl_records = [(p, None, _suffix_from_pkl(p), None, None) for p in pkl_list]
         else:
             pkl_records = [(p, None, _suffix_from_pkl(p), None, None) for p in pkl_list]
         print(f"\nCell {i+1}/{len(db)} | {cell_folder} | CALsr={cal_sr} | traces={len(pkl_records)}")
 
         motor_vol_segments = None
-        if is_motor and motor_mode == "chunked":
+        if is_motor and effective_motor_mode == "chunked":
             target_vol_len_by_suffix = {}
             for _pkl_path in pkl_list:
                 _suffix = _suffix_from_pkl(_pkl_path)
@@ -4069,18 +5645,18 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                 )
 
             out_base = os.path.join(cell_folder, "event_cal3")
+            if spike_source == "v9":
+                out_base = os.path.join(out_base, "v9")
             out_dirs = {
                 "event_distance": os.path.join(out_base, "event_distance"),
                 "calcium_threshold": os.path.join(out_base, "calcium_threshold"),
             }
-            os.makedirs(out_base, exist_ok=True)
-            for od in out_dirs.values():
-                os.makedirs(od, exist_ok=True)
+            if bool(save_single_cell_outputs):
+                os.makedirs(out_base, exist_ok=True)
+                for od in out_dirs.values():
+                    os.makedirs(od, exist_ok=True)
 
-            pipeline_defs = [
-                ("event_distance", "event_distance"),
-                ("calcium_threshold", "calcium_threshold"),
-            ]
+            pipeline_defs = [(name, name) for name in selection_pipelines]
             for pipeline_name, selection_mode in pipeline_defs:
                 thr_val = None
                 gdf_thr_for_pipeline = None
@@ -4144,17 +5720,18 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     "chosen events + global dF/F0"
                 )
                 thr = float(thr_val) if (pipeline_name == "calcium_threshold" and thr_val is not None) else None
-                save_summary_plot_html(
-                    trace_vol,
-                    gdf,
-                    events_overlay,
-                    html_path,
-                    VOL_SR,
-                    cal_sr,
-                    ttl,
-                    calcium_threshold=thr,
-                    connect_masked_gaps=(str(suffix).lower() == "merged"),
-                )
+                if bool(save_single_cell_outputs):
+                    save_summary_plot_html(
+                        trace_vol,
+                        gdf,
+                        events_overlay,
+                        html_path,
+                        VOL_SR,
+                        cal_sr,
+                        ttl,
+                        calcium_threshold=thr,
+                        connect_masked_gaps=(str(suffix).lower() == "merged"),
+                    )
                 gz, zstats = _global_ztrace_p8(gdf, cal_sr, return_stats=True)
                 z_html_name = _with_filename_tag(f"event_overlay_cal3_zscore_{suffix}.html", filename_tag)
                 z_html_path = os.path.join(out_dir, z_html_name)
@@ -4185,22 +5762,23 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                             "text": f"p={zpk:.2f}<br>b={zb:.2f}",
                         }
                     )
-                save_summary_plot_html(
-                    trace_vol,
-                    gz,
-                    events_overlay,
-                    z_html_path,
-                    VOL_SR,
-                    cal_sr,
-                    z_ttl,
-                    calcium_threshold=None,
-                    calcium_trace_label="global z-score",
-                    calcium_axis_title="Global calcium z-score",
-                    calcium_value_label="z-score",
-                    extra_note=z_note,
-                    single_peak_labels=z_single_labels,
-                    connect_masked_gaps=(str(suffix).lower() == "merged"),
-                )
+                if bool(save_single_cell_outputs):
+                    save_summary_plot_html(
+                        trace_vol,
+                        gz,
+                        events_overlay,
+                        z_html_path,
+                        VOL_SR,
+                        cal_sr,
+                        z_ttl,
+                        calcium_threshold=None,
+                        calcium_trace_label="global z-score",
+                        calcium_axis_title="Global calcium z-score",
+                        calcium_value_label="z-score",
+                        extra_note=z_note,
+                        single_peak_labels=z_single_labels,
+                        connect_masked_gaps=(str(suffix).lower() == "merged"),
+                    )
 
                 rows = []
                 gdf_thr_for_csv = gdf_thr_for_pipeline
@@ -4218,6 +5796,7 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                         {
                             "selection_pipeline": pipeline_name,
                             "cell_folder": cell_folder,
+                            "biological_cell_id": _biological_cell_id_from_db_row(row, cell_folder),
                             "suffix": suffix,
                             "brainState": row.get("brainState", ""),
                             "mean_fr_hz": float(mean_fr_hz_for_trace) if np.isfinite(mean_fr_hz_for_trace) else np.nan,
@@ -4245,14 +5824,16 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     )
                 seg_df = pd.DataFrame(rows)
                 csv_name = _with_filename_tag(f"event_table_cal3_{suffix}.csv", filename_tag)
-                seg_df.to_csv(os.path.join(out_dir, csv_name), index=False)
-                pd.DataFrame({"global_f0": gf0, "global_dff": gdf}).to_csv(
-                    os.path.join(out_dir, _with_filename_tag(f"global_dff_cal3_{suffix}.csv", filename_tag)), index=False
-                )
+                if bool(save_single_cell_outputs):
+                    seg_df.to_csv(os.path.join(out_dir, csv_name), index=False)
+                    pd.DataFrame({"global_f0": gf0, "global_dff": gdf}).to_csv(
+                        os.path.join(out_dir, _with_filename_tag(f"global_dff_cal3_{suffix}.csv", filename_tag)), index=False
+                    )
                 all_rows.append(seg_df)
                 all_rows_by_pipeline[pipeline_name].append(seg_df)
-                event_selection_rows_by_pipeline[pipeline_name].append(seg_df.copy())
-                if brain_state_folder is not None:
+                if bool(save_event_selection_outputs):
+                    event_selection_rows_by_pipeline[pipeline_name].append(seg_df.copy())
+                if brain_state_folder is not None and population_summary_scope == "all" and bool(save_event_selection_outputs):
                     state_event_selection_rows_by_pipeline[pipeline_name].setdefault(brain_state_folder, []).append(seg_df.copy())
                 an_df = _events_to_analysis_df(
                     events=events,
@@ -4261,9 +5842,10 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     suffix=suffix,
                     pipeline_name=pipeline_name,
                     brain_state=row.get("brainState", ""),
+                    biological_cell_id=_biological_cell_id_from_db_row(row, cell_folder),
                 )
                 analysis_rows_by_pipeline[pipeline_name].append(an_df)
-                if brain_state_folder is not None:
+                if brain_state_folder is not None and population_summary_scope == "all":
                     state_analysis_rows_by_pipeline[pipeline_name].setdefault(brain_state_folder, []).append(an_df)
                 an_df_auc = _events_to_analysis_df(
                     events=events_auc,
@@ -4272,14 +5854,15 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     suffix=suffix,
                     pipeline_name=pipeline_name,
                     brain_state=row.get("brainState", ""),
+                    biological_cell_id=_biological_cell_id_from_db_row(row, cell_folder),
                 )
                 analysis_rows_auc_by_pipeline[pipeline_name].append(an_df_auc)
-                if brain_state_folder is not None:
+                if brain_state_folder is not None and population_summary_scope == "all":
                     state_analysis_rows_auc_by_pipeline[pipeline_name].setdefault(brain_state_folder, []).append(an_df_auc)
 
                 chosen_df = an_df[an_df["include"].astype(bool)].copy()
                 chosen_auc_df = an_df_auc[an_df_auc["include"].astype(bool)].copy()
-                if len(chosen_df) > 0:
+                if bool(save_single_cell_outputs) and len(chosen_df) > 0:
                     two_html = os.path.join(out_dir, _with_filename_tag(f"event_cal3_cell_summary_{suffix}.html", filename_tag))
                     two_svg = os.path.join(out_dir, _with_filename_tag(f"event_cal3_cell_summary_{suffix}.svg", filename_tag))
                     two_title = f"{os.path.basename(cell_folder)} | {suffix} | {pipeline_name}"
@@ -4496,23 +6079,24 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     )
 
                 cell_shape_groups = _shape_init_groups()
-                ctid = _make_cell_trace_id(cell_folder, suffix)
-                for ev in events:
-                    _shape_add_event(
-                        groups=cell_shape_groups,
-                        ev=ev,
-                        trace_vol=trace_vol,
-                        trace_fluor=trace_fluor,
-                        cal_sr=cal_sr,
-                        vol_sr=VOL_SR,
-                        cell_trace_id=ctid,
-                        trace_cal_dff=gdf,
-                    )
-                shape_groups_by_pipeline[pipeline_name] = _shape_merge_groups(shape_groups_by_pipeline[pipeline_name], cell_shape_groups)
-                if brain_state_folder is not None:
-                    current_state_groups = state_shape_groups_by_pipeline[pipeline_name].get(brain_state_folder, _shape_init_groups())
-                    state_shape_groups_by_pipeline[pipeline_name][brain_state_folder] = _shape_merge_groups(current_state_groups, cell_shape_groups)
-                if len(cell_shape_groups) > 0:
+                if bool(save_single_cell_outputs) or population_summary_scope != "none":
+                    ctid = _make_cell_trace_id(cell_folder, suffix)
+                    for ev in events:
+                        _shape_add_event(
+                            groups=cell_shape_groups,
+                            ev=ev,
+                            trace_vol=trace_vol,
+                            trace_fluor=trace_fluor,
+                            cal_sr=cal_sr,
+                            vol_sr=VOL_SR,
+                            cell_trace_id=ctid,
+                            trace_cal_dff=gdf,
+                        )
+                    shape_groups_by_pipeline[pipeline_name] = _shape_merge_groups(shape_groups_by_pipeline[pipeline_name], cell_shape_groups)
+                    if brain_state_folder is not None and population_summary_scope == "all":
+                        current_state_groups = state_shape_groups_by_pipeline[pipeline_name].get(brain_state_folder, _shape_init_groups())
+                        state_shape_groups_by_pipeline[pipeline_name][brain_state_folder] = _shape_merge_groups(current_state_groups, cell_shape_groups)
+                if bool(save_single_cell_outputs) and len(cell_shape_groups) > 0:
                     shp_html = os.path.join(out_dir, _with_filename_tag(f"event_shape_summary_{suffix}.html", filename_tag))
                     shp_svg = os.path.join(out_dir, _with_filename_tag(f"event_shape_summary_{suffix}.svg", filename_tag))
                     shp_title = f"{os.path.basename(cell_folder)} | {suffix} | {pipeline_name} | event shape"
@@ -4525,17 +6109,23 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                         mode="z",
                     )
 
+                output_note = (
+                    f"| plot={os.path.join(os.path.relpath(out_dir, cell_folder), html_name)} "
+                    f"| zplot={os.path.join(os.path.relpath(out_dir, cell_folder), z_html_name)}"
+                    if bool(save_single_cell_outputs)
+                    else "| per-cell outputs disabled"
+                )
                 print(
                     f"  [{suffix}] {pipeline_name}: events={len(seg_df)} chosen={int(seg_df['include'].sum())} "
-                    f"| plot={os.path.join('event_cal3', pipeline_name, html_name)} "
-                    f"| zplot={os.path.join('event_cal3', pipeline_name, z_html_name)} | cal={cal_src} | vol={vol_src}"
+                    f"{output_note} | cal={cal_src} | vol={vol_src}"
                 )
 
     if len(all_rows) == 0:
         return pd.DataFrame()
 
-    os.makedirs(POP_SUMMARY_DIR, exist_ok=True)
-    for pipeline_name in ("event_distance", "calcium_threshold"):
+    if population_summary_scope != "none":
+        os.makedirs(population_summary_dir, exist_ok=True)
+    for pipeline_name in selection_pipelines if population_summary_scope != "none" else ():
         if len(analysis_rows_by_pipeline[pipeline_name]) == 0:
             continue
         p_df = pd.concat(analysis_rows_by_pipeline[pipeline_name], ignore_index=True)
@@ -4543,14 +6133,14 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
         p_df_auc = pd.concat(analysis_rows_auc_by_pipeline[pipeline_name], ignore_index=True) if len(analysis_rows_auc_by_pipeline[pipeline_name]) else p_df.copy()
         p_chosen_auc = p_df_auc[p_df_auc["include"].astype(bool)].copy()
         trace_meta = (
-            p_df[["cell_trace_id", "cell_trace_label"]]
+            p_df[["biological_cell_id", "cell_trace_id", "cell_trace_label"]]
             .drop_duplicates()
             .sort_values(["cell_trace_label", "cell_trace_id"])
             .to_dict("records")
         )
         if len(p_chosen) == 0 and len(trace_meta) == 0:
             continue
-        out_dir = os.path.join(POP_SUMMARY_DIR, pipeline_name)
+        out_dir = os.path.join(population_summary_dir, pipeline_name)
         os.makedirs(out_dir, exist_ok=True)
 
         _plot_all_cells_grid(
@@ -4704,6 +6294,7 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
             show_fit_annotation=True,
             show_legend=False,
             show_corr_stats=True,
+            show_same_spike_simple_complex_stats=True,
         )
         _save_cellavg_amp_vs_spikecount_lmm_tukey(
             p_chosen,
@@ -4729,9 +6320,17 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                 save_svg=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore.svg", filename_tag)),
                 mode="z",
             )
+            _shape_plot_groups(
+                shp_groups,
+                title="",
+                save_html=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore_matched_compact.html", filename_tag)),
+                save_svg=os.path.join(out_dir, _with_filename_tag("event_shape_summary_all_zscore_matched_compact.svg", filename_tag)),
+                mode="z",
+                compact_matched=True,
+            )
 
         # Event-choosing summaries (same style as pyr_event_cal2_pipeline)
-        if pe2 is not None and len(event_selection_rows_by_pipeline[pipeline_name]) > 0:
+        if bool(save_event_selection_outputs) and pe2 is not None and len(event_selection_rows_by_pipeline[pipeline_name]) > 0:
             try:
                 evdf = pd.concat(event_selection_rows_by_pipeline[pipeline_name], ignore_index=True)
                 evdf = evdf.copy()
@@ -4745,20 +6344,21 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
                     save_svg=os.path.join(evt_dir, _with_filename_tag("event_choosing_analysis.svg", filename_tag)),
                     save_pdf=None,
                 )
-                pe2.save_event_selection_cell_by_cell_figures(evdf, out_dir=evt_dir, n_cols=6)
+                if bool(save_single_cell_outputs):
+                    pe2.save_event_selection_cell_by_cell_figures(evdf, out_dir=evt_dir, n_cols=6)
                 pe2.save_event_selection_population_figures(evdf, out_dir=evt_dir)
             except Exception as e:
                 print(f"[WARN] event choosing summary failed ({pipeline_name}): {e}")
 
-    for state_folder in ("anst", "motor", "awake"):
-        for pipeline_name in ("event_distance", "calcium_threshold"):
+    for state_folder in (("anst", "awake", "motor", "rest") if population_summary_scope == "all" else ()):
+        for pipeline_name in selection_pipelines:
             state_rows = state_analysis_rows_by_pipeline[pipeline_name].get(state_folder, [])
             if len(state_rows) == 0:
                 continue
             state_df = pd.concat(state_rows, ignore_index=True)
             state_auc_rows = state_analysis_rows_auc_by_pipeline[pipeline_name].get(state_folder, [])
             state_df_auc = pd.concat(state_auc_rows, ignore_index=True) if len(state_auc_rows) else state_df.copy()
-            state_out_dir = os.path.join(POP_SUMMARY_DIR, state_folder, pipeline_name)
+            state_out_dir = os.path.join(population_summary_dir, state_folder, pipeline_name)
             _write_pyr_event_cal3_population_summary_bundle(
                 p_df=state_df,
                 p_df_auc=state_df_auc,
@@ -4801,13 +6401,14 @@ def run_pyr_event_cal3(db_path=DB_PATH, max_cells=None, include_plateau=True, fi
     return out_df
 
 
-def run_pyr_event_cal3_no_plateau(db_path=DB_PATH, max_cells=None, motor_mode="chunked"):
+def run_pyr_event_cal3_no_plateau(db_path=DB_PATH, max_cells=None, motor_mode="chunked", spike_source="legacy"):
     return run_pyr_event_cal3(
         db_path=db_path,
         max_cells=max_cells,
         include_plateau=False,
         filename_tag="no_plateau",
         motor_mode=motor_mode,
+        spike_source=spike_source,
     )
 
 

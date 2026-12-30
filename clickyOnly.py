@@ -285,23 +285,35 @@ raw_traces, mean_img, polygons = clicy(pathMC)
 plot_clicy_results(raw_traces, mean_img, polygons,pTiff)
 #NoMCfORp = raw_tracesNMC[0]
 MCfORp = raw_traces[0]
-Xaxis = range(len(MCfORp))
-Xaxis = list(Xaxis)
-fig = make_subplots(specs=[[{"secondary_y": True}]])
-fig.add_trace(go.Scatter(x=Xaxis, y=NoMCfORp, name="raw trace",line=dict(color='red', width=3)),secondary_y=False,)
-fig.add_trace(go.Scatter(x= Xaxis, y= MCfORp, name="Motion correctedium",line=dict(color='blue', width=3)),secondary_y=True,)
-fig.update_layout(title_text="calcium and voltage togeter")
-fig.update_xaxes(title_text="Time(ms)")
-fig.update_yaxes(title_text="<b>Calcium</b>", secondary_y=True)
-fig.update_yaxes(title_text="<b>Voltage</b> ", secondary_y=False)
-fig.show()
-fig.update_layout(
-title="cal-vol",
-plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
-paper_bgcolor="rgba(0,0,0,0)")  # Transparent paper background
-fig.write_html(pathFig)
-fig.update_layout(
-    width=1250,  # Set the figure width in pixels
-    height=375, # Set the figure height in pixels
+#Xaxis = range(len(MCfORp))
+#Xaxis = list(Xaxis)
+#fig = make_subplots(specs=[[{"secondary_y": True}]])
+#fig.add_trace(go.Scatter(x=Xaxis, y=NoMCfORp, name="raw trace",line=dict(color='red', width=3)),secondary_y=False,)
+#fig.add_trace(go.Scatter(x= Xaxis, y= MCfORp, name="Motion correctedium",line=dict(color='blue', width=3)),secondary_y=True,)
+#fig.update_layout(title_text="calcium and voltage togeter")
+#fig.update_xaxes(title_text="Time(ms)")
+#fig.update_yaxes(title_text="<b>Calcium</b>", secondary_y=True)
+#fig.update_yaxes(title_text="<b>Voltage</b> ", secondary_y=False)
+#fig.show()
+#fig.update_layout(
+#title="cal-vol",
+#plot_bgcolor="rgba(0,0,0,0)",  # Transparent background
+#paper_bgcolor="rgba(0,0,0,0)")  # Transparent paper background
+#fig.write_html(pathFig)
+#fig.update_layout(
+ #   width=1250,  # Set the figure width in pixels
+  #  height=375, # Set the figure height in pixels
+#)
+#fig.write_image(os.path.join(pRaw, "Combined_MC_SMALLroi.svg"), format="svg")
+
+
+
+
+import numpy as np
+
+arr = np.load(r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov7\pipeline_results\motion_corrected\mean_image.npy')
+tiff.imwrite(
+    r'Z:\Adam-Lab-Shared\Data\Michal_Rubin\rugc42\Wh\21-10-2025-MOTOR\fov7\pipeline_results\motion_corrected\mean_image.tif',
+    arr,
+    imagej=True
 )
-fig.write_image(os.path.join(pRaw, "Combined_MC_SMALLroi.svg"), format="svg")

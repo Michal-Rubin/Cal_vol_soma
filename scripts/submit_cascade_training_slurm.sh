@@ -124,11 +124,18 @@ if [[ "$GPU_COUNT" != "0" ]]; then
   fi
 fi
 
-CMD=(sbatch "${SBATCH_ARGS[@]}" --wrap "bash scripts/run_cascade_training_cluster.sh ${RUN_ARGS[*]}")
+WRAP_CMD="bash scripts/run_cascade_training_cluster.sh"
+for arg in "${RUN_ARGS[@]}"; do
+  printf -v quoted_arg '%q' "$arg"
+  WRAP_CMD+=" ${quoted_arg}"
+done
+
+CMD=(sbatch "${SBATCH_ARGS[@]}" --wrap "$WRAP_CMD")
 
 printf 'Submitting command:\n'
 printf ' %q' "${CMD[@]}"
 printf '\n'
+printf 'Wrapped command:\n%s\n' "$WRAP_CMD"
 
 if [[ "$DRY_RUN" == "1" ]]; then
   exit 0

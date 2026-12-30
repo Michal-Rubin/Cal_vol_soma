@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(/c/Users/owner/AppData/Local/Programs/Python/Python310/python.exe -c ' *)",
+      "Bash(ls -la \"/z/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/control/lenght_control/\" 2>&1 | head -20)",
+      "Read(//z/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/control/lenght_control//**)",
+      "Bash(cat)",
+      "Bash(python /tmp/test_split.py)",
+      "Bash(python -c ' *)",
+      "Read(//z/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/clustering/no_pca_manual_features/**)",
+      "Bash(ls -la \"Z:\\\\Adam-Lab-Shared\\\\Data\\\\Michal_Rubin\\\\data_summery\\\\2026\\\\SST\\\\clustering\\\\updated_psd_bands_quick_properties\" 2>&1)",
+      "Read(//z/Adam-Lab-Shared/Data/Michal_Rubin/data_summery/2026/SST/clustering/updated_psd_bands_quick_properties/**)"
+    ]
+  }
+}

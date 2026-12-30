@@ -1,0 +1,6 @@
+Error while loading conda entry point: conda-libmamba-solver (module 'libmambapy' has no attribute 'QueryFormat')
+
+EnvironmentNameNotFound: Could not find conda environment: Cascade38
+You can list all discoverable environments with `conda info --envs`.
+
+
